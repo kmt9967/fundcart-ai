@@ -44,11 +44,14 @@ export async function POST(req: Request) {
       return Response.json({ ok: true, duplicate: outcome === 'duplicate', unsupported: outcome === 'unsupported' });
     }
 
-    if (type === 'CHECKOUT.ORDER.APPROVED' || type === 'PAYMENT.CAPTURE.COMPLETED') {
+    if (['CHECKOUT.ORDER.APPROVED', 'CHECKOUT.ORDER.VOIDED', 'PAYMENT.CAPTURE.COMPLETED', 'PAYMENT.CAPTURE.PENDING', 'PAYMENT.CAPTURE.DENIED'].includes(type)) {
       if (!orderId) return new Response('missing order reference', { status: 400 });
-      const outcome = await captureAndRecord(orderId, { source: 'webhook', reconcileOnly: type === 'PAYMENT.CAPTURE.COMPLETED' });
+      const outcome = await captureAndRecord(orderId, { source: 'webhook', reconcileOnly: type !== 'CHECKOUT.ORDER.APPROVED' });
       if (outcome.state === 'campaign_closed' || outcome.state === 'approval_required') return Response.json({ ok: true, captureBlocked: true });
-      if (outcome.state !== 'completed') return new Response('order reconciliation pending', { status: 503 });
+      const observed = outcome.state === 'completed'
+        || (type === 'PAYMENT.CAPTURE.PENDING' && outcome.state === 'pending')
+        || (outcome.state === 'not_approved' && ['VOIDED','DENIED','DECLINED','FAILED'].includes(outcome.status));
+      if (!observed) return new Response('order reconciliation pending', { status: 503 });
     }
     const fresh = await logPaymentEvent({ paypalOrderId: orderId, source: 'webhook', eventType: type, paypalEventId: id, status: resource.status, summary: { resourceId: resource.id } });
     return Response.json({ ok: true, duplicate: !fresh });

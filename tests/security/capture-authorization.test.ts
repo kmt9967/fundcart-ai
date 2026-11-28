@@ -3,7 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const doubles = vi.hoisted(() => ({ db: vi.fn(), order: vi.fn(), capture: vi.fn() }));
 vi.mock('server-only', () => ({}));
 vi.mock('@/lib/db', () => ({ db: doubles.db }));
-vi.mock('@/lib/paypal', () => ({ getOrder: doubles.order, captureOrder: doubles.capture }));
+vi.mock('@/lib/paypal', () => ({ getOrder: doubles.order, captureOrder: doubles.capture, extractCapture: () => null }));
 vi.mock('@/lib/receipts', () => ({ sendReceiptIfPending: vi.fn() }));
 vi.mock('@/lib/security-events', () => ({ recentEventCount: vi.fn(), recordSecurityEvent: vi.fn() }));
 
