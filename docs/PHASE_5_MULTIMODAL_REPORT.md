@@ -7,3 +7,7 @@ English, Urdu, Spanish and French UI copy is present. The Chromium test supplies
 Migration 009 adds owner-scoped settings for opt-in status, currency, budget, brands and categories. The user may save, load, opt out, delete or explicitly add their settings to the editable request. Settings are never inserted into a request automatically. Provider-based photo acceptance and image-specific follow-up context remain open.
 
 [Web Speech specification](https://wicg.github.io/speech-api/)
+
+## Photo follow-up
+
+The workspace can request another suggestion from the same resized photo with a short visible-detail prompt. The photo remains in page memory until cleared, replaced or the page is closed. Each request requires explicit user interaction. Private or blocked focus text is rejected. The result remains an editable catalog-search suggestion. Staging Gemini and physical microphone acceptance remain open.

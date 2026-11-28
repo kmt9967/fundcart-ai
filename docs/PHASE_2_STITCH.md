@@ -189,3 +189,7 @@ Apply `007_shopping_persistence.sql` after 006 in an isolated project before run
 
 No isolated provider credentials were configured in this checkout. Provider-backed submission, moderation, contribution, receipt delivery and purchase approval remain **Blocked**. Phase 2 and production readiness remain separate. No Phase 3 work was started.
 Local verification for this continuation recorded 320 passing tests and 2 skips, 11 passing Chromium tests, a successful production build, and zero npm audit findings. Lint completed with the existing unused AUTO_HIDE_REPORTS warning. Chromium used isolated fixtures.
+
+## Campaign quote review continuation
+
+The purchase approval panel adds an original/current offer comparison, expiry, explicit consent and an unavailable state. The comparison screenshot uses a deterministic provider fixture. Exact visual parity for the broader interface and hosted transaction acceptance remain open.

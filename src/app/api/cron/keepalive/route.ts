@@ -1,5 +1,6 @@
 import { db } from '@/lib/db';
 import { captureAndRecord } from '@/lib/payments';
+import { recordSecurityEvent } from '@/lib/security-events';
 import { env } from '@/lib/env';
 
 export const runtime = 'nodejs';
@@ -14,5 +15,17 @@ export async function GET(req: Request) {
   const outcomes = await Promise.allSettled((batch.data as { paypal_order_id: string }[]).map(order =>
     captureAndRecord(order.paypal_order_id, { source: 'webhook', reconcileOnly: true })));
   const failed = outcomes.filter(result => result.status === 'rejected' || result.value.state === 'failed').length;
-  return Response.json({ ok: !r.error && failed === 0, campaigns: r.count ?? 0, checked: outcomes.length, failed }, { status: failed ? 503 : 200 });
+  const [aged, review] = await Promise.all([
+    db().from('contribution_reservations').select('payment_order_id', { count: 'exact', head: true })
+      .eq('state', 'held').lt('expires_at', new Date().toISOString()),
+    db().from('payment_orders').select('id', { count: 'exact', head: true }).eq('status', 'REVIEW_REQUIRED'),
+  ]);
+  const monitoringFailed = !!(aged.error || review.error);
+  if (failed || monitoringFailed || aged.count || review.count) {
+    await recordSecurityEvent('financial_reconciliation_alert', 'alert', 'reconciliation', {
+      failed, monitoringFailed, aged: aged.count, reviews: review.count,
+    });
+  }
+  return Response.json({ ok: !r.error && !monitoringFailed && failed === 0, campaigns: r.count ?? 0,
+    checked: outcomes.length, failed, aged: aged.count, reviews: review.count }, { status: failed || monitoringFailed ? 503 : 200 });
 }

@@ -13,3 +13,7 @@ The native PostgreSQL suite uses a disposable loopback database and independent 
 Rehearse migrating 001–009 in isolated staging. Before a production update, drain old-version in-flight capture workers and review pre-migration unfinished orders. New code requires migration 008. Any pre-migration capture with no settled contribution and no reservation goes to review. Restore or operate with capture disabled if rolling back the app to an older build that lacks the reservation guard. Staff MFA, dual approval, financial operational sign-off and externally authorized tests remain open.
 
 [PayPal order states](https://developer.paypal.com/api/orders/v2/definitions/order_status/)
+
+## Operational alerts and approvals
+
+The authenticated reconciliation job now emits security alerts for expired holds, failed polls, failed discrepancy counts and REVIEW_REQUIRED orders. Alert details use aggregate counts. Provider capture and reservation semantics remain unchanged. Migration 010 limits campaign quote acceptance to the funded owner, current snapshot and expiry. Only one accepted quote per campaign is allowed. Production alert routing, staff MFA, dual-control overrides, and manual recovery controls remain open. There is no override that releases an uncertain hold.

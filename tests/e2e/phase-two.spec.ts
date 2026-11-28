@@ -197,6 +197,16 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
   await captureWidths(page, testInfo, 'funding-ledger');
   await page.goto('/c/workspace-fixture/manage');
   await expect(page.getByRole('heading', { name: 'Approve your purchase' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /approve a separate/i })).toBeDisabled();
+  await page.route('**/api/campaigns/workspace-fixture/quote', route => {
+    const original = { title: 'Fixture laptop', amountCents: 50000, merchantDomain: 'original.example', variant: [{ name: 'Capacity', label: '1 TB' }] };
+    return route.fulfill({ json: { id: '10000000-0000-4000-8000-000000000021', expiresAt: '2026-12-31T00:00:00Z', original,
+      current: { ...original, amountCents: 49000, merchantDomain: 'new.example' } } });
+  });
+  await page.getByRole('button', { name: 'Refresh campaign offer' }).click();
+  await expect(page.getByRole('heading', { name: 'Original offer' })).toBeVisible();
+  await expect(page.getByText(/\$490\.00.*new\.example/)).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: /approve a separate/i })).toBeEnabled();
   await captureWidths(page, testInfo, 'purchase-approval', '[data-testid="purchase-panel"]');
 
   await page.goto('/c/fixture-campaign/status');
@@ -435,4 +445,30 @@ test('image-assisted shopping requires an account and leaves the suggestion edit
   await expect(page.getByLabel('Your request')).toHaveValue('compact mechanical keyboard');
   expect(imageRequests).toBe(1);
   expect(searchRequests).toBe(0);
+  await page.getByLabel('Focus on a visible detail (optional)').fill('What color is visible?');
+  const followup = page.waitForRequest(req => req.url().endsWith(api));
+  await page.getByRole('button', { name: 'Suggest search terms' }).click();
+  expect(decodeURIComponent((await followup).headers()['x-image-focus'])).toBe('What color is visible?');
+  await expect(page.getByRole('button', { name: 'Clear photo from this page' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Clear photo from this page' }).click();
+  await expect(page.getByRole('button', { name: 'Suggest search terms' })).toBeDisabled();
+});
+
+
+test('dictation failure preserves typed text and the typing fallback', async ({ page }) => {
+  await page.addInitScript(() => {
+    class DeniedRecognition {
+      processLocally = false;
+      onerror?: () => void;
+      start() { setTimeout(() => this.onerror?.(), 1); }
+      abort() {}
+    }
+    Object.defineProperty(window, 'SpeechRecognition', { value: DeniedRecognition });
+  });
+  await page.goto('/assistant');
+  const prompt = page.getByLabel('Your request');
+  await prompt.fill('Keep this request');
+  await page.getByRole('button', { name: 'Dictate locally' }).click();
+  await expect(page.getByText(/On-device dictation is unavailable/)).toBeVisible();
+  await expect(prompt).toHaveValue('Keep this request');
 });
