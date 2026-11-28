@@ -17,6 +17,7 @@ export function ModerationActions({ campaignId, approved }: { campaignId: string
     const r = await fetch('/api/admin/moderation', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ campaignId, decision, note }) });
     const j = await r.json().catch(() => ({}));
     setBusy(false); setMsg(r.ok ? t('admin.done') : j.error || 'Error');
+    if (j.code === 'staff_verification_required') router.refresh();
     if (r.ok) { setNote(''); router.refresh(); }
   }
   return (

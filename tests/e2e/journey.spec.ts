@@ -1,9 +1,14 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { payWithPayPalSandbox, tagLocalClient, approveAsModeratorFixture } from './helpers';
+import { payWithPayPalSandbox, tagLocalClient } from './helpers';
+import { stagingAuthenticatorCode } from '../staff-authenticator.mjs';
 
-const moderator = { email: process.env.DEMO_MODERATOR_EMAIL || '', password: process.env.DEMO_MODERATOR_PASSWORD || '' };
+const moderator = {
+  email: process.env.DEMO_MODERATOR_EMAIL || '',
+  password: process.env.DEMO_MODERATOR_PASSWORD || '',
+  factor: process.env.DEMO_MODERATOR_TOTP_SECRET || '',
+};
 
 // Full integrated journey with REAL PayPal Sandbox payments:
 // ask AI → real Channel3 products → compare → fund this → AI campaign draft (as a guest) → sign up with the
@@ -16,6 +21,7 @@ const creatorBuyer = { email: process.env.SANDBOX_CREATOR_BUYER_EMAIL || process
 const evidence = 'test-results/evidence';
 
 test.skip(!supporter.email || !supporter.password, 'Sandbox buyer credentials not configured');
+test.skip(!moderator.email || !moderator.password || !moderator.factor, 'An isolated moderator with an enrolled authenticator is required');
 
 test('end-to-end: shop → fund → contribute → goal → approve purchase', async ({ browser }) => {
   fs.mkdirSync(evidence, { recursive: true });
@@ -72,7 +78,7 @@ test('end-to-end: shop → fund → contribute → goal → approve purchase', a
   await page.goto(campaignUrl);
   await expect(page.getByTestId('owner-review-note')).toBeVisible();
   const slug = campaignUrl.split('/c/')[1];
-  if (moderator.email && moderator.password) {
+  {
     // A real moderator (staff review account) signs in and approves in the moderation queue.
     const modCtx = await browser.newContext();
     await tagLocalClient(modCtx, '198.51.100.23');
@@ -83,6 +89,10 @@ test('end-to-end: shop → fund → contribute → goal → approve purchase', a
     await mp.locator('form').getByRole('button', { name: 'Sign in' }).click();
     await mp.waitForLoadState('networkidle');
     await mp.goto('/admin/moderation');
+    await mp.getByLabel('Account password').fill(moderator.password);
+    await mp.getByRole('button', { name: 'Continue' }).click();
+    await mp.getByLabel('Authenticator code').fill(stagingAuthenticatorCode(moderator.factor));
+    await mp.getByRole('button', { name: 'Verify', exact: true }).click();
     const item = mp.locator(`[data-testid="queue-item"][data-slug="${slug}"]`);
     await expect(item).toBeVisible({ timeout: 30_000 });
     await mp.screenshot({ path: `${evidence}/02b-moderation-queue.png`, fullPage: true });
@@ -92,8 +102,6 @@ test('end-to-end: shop → fund → contribute → goal → approve purchase', a
     await mp.goto('/admin/moderation');
     await expect(item).toHaveCount(0, { timeout: 30_000 });
     await modCtx.close();
-  } else {
-    await approveAsModeratorFixture(slug);
   }
 
   // 7-9. A different person (new context) opens the public campaign and contributes the full goal.

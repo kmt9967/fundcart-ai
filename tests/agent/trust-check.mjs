@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import { guardProduction } from '../guard-production.mjs';
+import { stagingAuthenticatorCode } from '../staff-authenticator.mjs';
 
 const BASE = (process.argv[2] || 'http://localhost:3200').replace(/\/$/, '');
 guardProduction(BASE, { geminiCallsEstimate: 8, label: 'trust-check' });
@@ -119,6 +120,16 @@ if (slug) {
   const modJar = new Jar(`198.51.100.${octet + 6}`);
   const login = env.DEMO_MODERATOR_EMAIL ? await post(modJar, '/api/auth', { action: 'login', email: env.DEMO_MODERATOR_EMAIL, password: env.DEMO_MODERATOR_PASSWORD }) : { status: 0 };
   ok('the staff review account signs in', login.status === 200, `status ${login.status}`);
+  const blocked = await req(modJar, '/api/admin/moderation');
+  ok('a staff password alone cannot load moderation data', blocked.status === 403 && blocked.json?.code === 'staff_verification_required');
+  if (login.status === 200 && env.DEMO_MODERATOR_TOTP_SECRET) {
+    const check = await post(modJar, '/api/admin/mfa', { action: 'check', password: env.DEMO_MODERATOR_PASSWORD });
+    if (check.json?.factorId) {
+      const verified = await post(modJar, '/api/admin/mfa', { action: 'verify', password: env.DEMO_MODERATOR_PASSWORD,
+        factorId: check.json.factorId, code: stagingAuthenticatorCode(env.DEMO_MODERATOR_TOTP_SECRET) });
+      ok('the staff review account completes provider MFA', verified.status === 200);
+    } else ok('the staff account has an enrolled authenticator', false);
+  } else ok('isolated staff MFA credentials are available', false);
   const queue = await req(modJar, '/api/admin/moderation');
   const qi = queue.json?.items?.find(i => i.slug === slug);
   ok('moderator queue lists the pending campaign with purpose, risk and goal breakdown', queue.status === 200 && !!qi && qi.creatorPurpose === purpose && !!qi.eligibility?.risk && qi.itemPriceCents > 0 && qi.ownFundsCents === 10000, `status ${queue.status}`);

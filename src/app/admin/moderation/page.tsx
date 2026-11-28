@@ -1,8 +1,9 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { currentModerator, moderationQueue } from '@/lib/moderators';
+import { currentModerator, moderationQueue, staffAccount } from '@/lib/moderators';
 import { getT } from '@/i18n/server';
 import { ReviewCard } from './ReviewCard';
+import { StaffVerification } from './StaffVerification';
 
 export const dynamic = 'force-dynamic';
 export const metadata: Metadata = { title: 'Moderation — FundCart AI', robots: { index: false } };
@@ -11,6 +12,7 @@ export const metadata: Metadata = { title: 'Moderation — FundCart AI', robots:
 export default async function ModerationPage({ searchParams }: { searchParams: Promise<{ queue?: string }> }) {
   const { t, locale } = await getT();
   const mod = await currentModerator();
+  if (!mod && await staffAccount()) return <StaffVerification />;
   if (!mod) return <div className="mx-auto max-w-xl px-4 py-16 text-center"><h1 className="h-page">{t('admin.title')}</h1><p className="mt-3 text-mute" data-testid="forbidden">{t('admin.forbidden')}</p><Link className="btn btn-primary mt-6" href="/account">{t('auth.signInCta')}</Link></div>;
   const [{ queue }, items] = await Promise.all([searchParams, moderationQueue(mod.profileId)]);
   const active = queue === 'pending' || queue === 'reported' ? queue : 'all';
@@ -33,6 +35,7 @@ export default async function ModerationPage({ searchParams }: { searchParams: P
       <header className="card border-brand/15 bg-brand-soft/40 p-5 sm:p-7">
         <h1 className="h-page">{t('admin.title')}</h1>
         <p className="mt-2 text-sm text-ink-2">{t('admin.lead')}</p>
+        <Link className="tap mt-2 inline-block text-sm font-semibold text-brand" href="/admin/reconciliation">Payment reconciliation</Link>
       </header>
       <nav aria-label={t('admin.title')} className="mt-4 flex flex-wrap gap-2 border-b border-line pb-3">
         {filters.map(({ id, list }, index) => <Link key={id} aria-current={active === id ? 'page' : undefined}

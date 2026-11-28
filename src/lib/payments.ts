@@ -5,6 +5,8 @@ import { db } from './db';
 import { captureOrder, extractCapture, getOrder, PayPalError, type PayPalOrder } from './paypal';
 import { sendReceiptIfPending } from './receipts';
 import { recentEventCount, recordSecurityEvent } from './security-events';
+import { fetchLiveProduct } from './channel3';
+import { campaignTerms, sameCampaignOffer, type CampaignTerms } from './commerce-quote';
 
 // Payment state machine. A payment only counts once PayPal itself reports a COMPLETED capture
 // whose amount and currency match the order we created. Browser redirects never mark success.
@@ -13,6 +15,7 @@ export type CaptureOutcome =
   | { state: 'approval_required' | 'campaign_closed'; message: string }
   | { state: 'completed'; captureId: string; amountCents: number; alreadyRecorded: boolean }
   | { state: 'pending'; captureId: string; status: string }
+  | { state: 'reconciliation_pending'; message: string }
   | { state: 'not_approved'; status: string }
   | { state: 'not_found'; message: string }
   | { state: 'failed'; message: string };
@@ -39,11 +42,16 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
   if (po.error) throw new Error('Payment order lookup failed.');
   if (!po.data || (caller.source === 'api' && po.data.user_id !== caller.userId)) return { state: 'not_found', message: 'Unknown order.' };
   const order = po.data;
+  const reconciliationPending = { state: 'reconciliation_pending', message: 'The original Sandbox payment is being checked. Do not submit another payment.' } as const;
 
   let pp: PayPalOrder;
+  let captureStarted = false;
   try {
     pp = await getOrder(paypalOrderId);
     if (pp.status === 'APPROVED' && !extractCapture(pp) && !(caller.source === 'webhook' && caller.reconcileOnly)) {
+      const attempted = await db().from('payment_capture_attempts').select('payment_order_id').eq('payment_order_id', order.id).maybeSingle();
+      if (attempted.error) throw new Error('Capture attempt lookup failed.');
+      if (attempted.data) return reconciliationPending;
       if (order.kind === 'purchase') {
         const approval = await db().from('purchase_approvals').select('id,campaign_id,campaign_quote_id').eq('payment_order_id', order.id)
           .eq('user_id', order.user_id).eq('amount_cents', order.amount_cents).maybeSingle();
@@ -53,11 +61,17 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
         }
         if (order.campaign_id) {
           if (!approval.data.campaign_quote_id) return { state: 'approval_required', message: 'A current campaign quote is required.' };
-          const quote = await db().from('campaign_purchase_quotes').select('id').eq('id', approval.data.campaign_quote_id)
+          const quote = await db().from('campaign_purchase_quotes').select('current_terms,expires_at').eq('id', approval.data.campaign_quote_id)
             .eq('campaign_id', order.campaign_id).eq('owner_id', order.user_id)
             .gt('expires_at', new Date().toISOString()).maybeSingle();
           if (quote.error) throw new Error('Campaign quote lookup failed.');
           if (!quote.data) return { state: 'approval_required', message: 'The campaign quote expired.' };
+          const approved = quote.data.current_terms as CampaignTerms;
+          const offer = await fetchLiveProduct(approved.externalId, approved.variant);
+          const current = offer.state === 'ok' ? campaignTerms(offer.product) : null;
+          if (!current || !sameCampaignOffer(approved, current) || Date.parse(quote.data.expires_at) <= Date.now()) {
+            return { state: 'approval_required', message: 'The approved campaign offer expired, changed, or could not be verified.' };
+          }
         }
       }
       if (order.campaign_id) {
@@ -75,23 +89,24 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
           : c.status === 'goal_reached' && c.owner_id === order.user_id && totals.raisedCents >= Number(c.target_cents);
         if (!allowed) return { state: 'campaign_closed', message: 'This campaign cannot accept the payment.' };
       }
-      if (order.kind === 'contribution') {
-        const reservation = await db().rpc('reserve_contribution', { p_order: order.id });
-        if (reservation.error) throw new Error('Contribution reservation unavailable.');
-        if (reservation.data !== 'held') return { state: 'campaign_closed', message: 'Funding capacity is unavailable for this order.' };
-      }
+      const claim = await db().rpc('claim_payment_capture', { p_order: order.id });
+      if (claim.error) throw new Error('Capture claim unavailable.');
+      if (claim.data === 'recheck') return reconciliationPending;
+      if (claim.data !== 'claimed') return { state: 'campaign_closed', message: 'This payment is no longer eligible for capture.' };
+      captureStarted = true;
       pp = await captureOrder(paypalOrderId);
     }
   } catch (e) {
     const err = e as PayPalError;
     // ORDER_ALREADY_CAPTURED → fetch the order again and reconcile from PayPal's truth.
     if (err.issue === 'ORDER_ALREADY_CAPTURED') {
-      pp = await getOrder(paypalOrderId);
+      try { pp = await getOrder(paypalOrderId); } catch { return reconciliationPending; }
     } else {
       await logPaymentEvent({ paymentOrderId: order.id, paypalOrderId, source, eventType: 'capture.error', status: 'ERROR', summary: { issue: err.issue, debugId: err.debugId } });
       // Decline-spike alert (card-testing signal): 5+ failed captures across the platform in 10 minutes.
       if ((await recentEventCount('capture.error', 10, 'payment_events', 'event_type')) >= 5) void recordSecurityEvent('decline_spike', 'alert', 'platform', { windowMinutes: 10 });
-      return { state: 'failed', message: err.issue === 'INSTRUMENT_DECLINED' ? 'The payment method was declined. Please try another one in PayPal.' : 'PayPal could not complete this payment.' };
+      if (captureStarted) return reconciliationPending;
+      return { state: 'failed', message: 'PayPal could not confirm this payment.' };
     }
   }
 
@@ -115,8 +130,12 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
     return { state: 'completed', captureId: cap.captureId, amountCents: cap.amountCents, alreadyRecorded: result.data === 'duplicate' };
   }
 
-  if (pp.status !== 'COMPLETED') {
-    await db().from('payment_orders').update({ status: pp.status, updated_at: new Date().toISOString() }).eq('id', order.id);
+  if (!cap && pp.status !== 'COMPLETED') {
+    if (pp.status === 'VOIDED') {
+      const voided = await db().from('payment_orders').update({ status: 'VOIDED', updated_at: new Date().toISOString() })
+        .eq('id', order.id).is('capture_id', null).neq('status', 'COMPLETED');
+      if (voided.error) throw new Error('Could not record the voided purchase.');
+    }
     return { state: 'not_approved', status: pp.status };
   }
 
@@ -124,11 +143,15 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
 
   // Integrity checks: the captured amount/currency must equal what the server priced.
   if (cap.currency !== order.currency || cap.amountCents !== Number(order.amount_cents)) {
+    const flagged = await db().from('payment_orders').update({ status: 'REVIEW_REQUIRED', updated_at: new Date().toISOString() })
+      .eq('id', order.id).neq('status', 'COMPLETED');
+    if (flagged.error) throw new Error('Could not flag the purchase for review.');
     await logPaymentEvent({ paymentOrderId: order.id, paypalOrderId, source, eventType: 'capture.mismatch', status: 'MISMATCH', summary: { expected: order.amount_cents, got: cap.amountCents, currency: cap.currency } });
     return { state: 'failed', message: 'Captured amount did not match the order. Flagged for review.' };
   }
 
-  const recorded = await db().from('payment_orders').update({ status: cap.status === 'COMPLETED' ? 'COMPLETED' : cap.status, capture_id: cap.captureId, capture_status: cap.status, updated_at: new Date().toISOString() }).eq('id', order.id);
+  const update = db().from('payment_orders').update({ status: cap.status, capture_id: cap.captureId, capture_status: cap.status, updated_at: new Date().toISOString() }).eq('id', order.id);
+  const recorded = await (cap.status === 'COMPLETED' ? update : update.neq('status', 'COMPLETED'));
   if (recorded.error) throw new Error('Payment order update failed.');
   await logPaymentEvent({ paymentOrderId: order.id, paypalOrderId, source, eventType: 'order.captured', status: cap.status, summary: { captureId: cap.captureId, amountCents: cap.amountCents, currency: cap.currency } });
 

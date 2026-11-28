@@ -1,12 +1,19 @@
 import 'server-only';
 import { db } from './db';
 import { currentAccount } from './auth';
+import { hasStaffSession } from './staff-mfa';
 
 // Moderator access: a signed-in account whose profile row has role 'moderator' or 'admin'. Roles are
 // granted only by an operator in SQL (never by chat, API or the AI). Guests are never moderators.
-export async function currentModerator(): Promise<{ profileId: string; role: string } | null> {
+export async function staffAccount() {
   const a = await currentAccount();
   if (!a || !['moderator', 'admin'].includes(a.role)) return null;
+  return a;
+}
+
+export async function currentModerator(): Promise<{ profileId: string; role: string } | null> {
+  const a = await staffAccount();
+  if (!a || !await hasStaffSession(a.authUserId)) return null;
   return { profileId: a.profileId, role: a.role };
 }
 

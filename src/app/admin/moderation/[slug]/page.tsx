@@ -1,13 +1,15 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { currentModerator, moderationQueue } from '@/lib/moderators';
+import { currentModerator, moderationQueue, staffAccount } from '@/lib/moderators';
 import { getT } from '@/i18n/server';
 import { ReviewCard } from '../ReviewCard';
+import { StaffVerification } from '../StaffVerification';
 
 export const metadata = { robots: { index: false, follow: false } };
 
 export default async function CampaignReview({ params }: { params: Promise<{ slug: string }> }) {
   const moderator = await currentModerator();
+  if (!moderator && await staffAccount()) return <StaffVerification />;
   if (!moderator) notFound();
   const { slug } = await params;
   if (!/^[a-z0-9-]{3,60}$/.test(slug)) notFound();

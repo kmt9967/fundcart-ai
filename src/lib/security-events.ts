@@ -7,6 +7,8 @@ export type SecurityKind =
   | 'rate_limited' | 'injection_flag' | 'safety_block' | 'honeypot' | 'duplicate_payment' | 'decline_spike'
   | 'campaign_flagged' | 'campaign_reported' | 'campaign_auto_hidden' | 'campaign_auto_paused' | 'report_brigading' | 'campaign_moderated' | 'policy_block'
   | 'price_changed' | 'auth_failed' | 'ai_budget_exhausted' | 'cross_border_block'
+  | 'staff_mfa_enrollment_started' | 'staff_mfa_verified' | 'staff_mfa_failed'
+  | 'paypal_webhook_processing_failed'
   | 'financial_reconciliation_alert' | 'fraud_intent' | 'publish_clarification' | 'update_blocked' | 'demo_session';
 
 export async function recordSecurityEvent(kind: SecurityKind, severity: 'info' | 'warn' | 'alert', subject: string | null, detail: Record<string, unknown> = {}): Promise<void> {

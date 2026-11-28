@@ -19,6 +19,7 @@ import { verifyToken, GUEST_COOKIE, signGuest } from './identity';
 //   emails may not arrive until custom SMTP is configured. Both are stated in the UI.
 
 const ACCOUNT_COOKIE = 'fc_acct';
+export const STAFF_COOKIE = 'fc_staff_mfa';
 const MAX_AGE = 60 * 60 * 24 * 30;
 
 function supabaseUrl() { return env.supabaseUrl.replace(/\/$/, ''); }
@@ -52,13 +53,19 @@ export async function currentAccount(): Promise<(Account & { email: string | nul
 
 type AuthResult = { ok: true; userId: string; email: string; emailVerified?: boolean } | { ok: false; error: string; status: number };
 
-async function gotrue(path: string, init: RequestInit & { admin?: boolean }): Promise<Response> {
+export async function gotrue(path: string, init: RequestInit & { admin?: boolean }): Promise<Response> {
   const key = init.admin ? env.supabaseSecretKey : publishableKey();
   return fetch(`${supabaseUrl()}/auth/v1${path}`, {
     ...init,
     headers: { apikey: key, ...(init.admin ? { Authorization: `Bearer ${key}` } : {}), 'Content-Type': 'application/json', ...(init.headers || {}) },
     signal: AbortSignal.timeout(15000), cache: 'no-store',
   });
+}
+
+export async function staffSessionBinding(accessToken: string) {
+  const account = (await cookies()).get(ACCOUNT_COOKIE)?.value;
+  if (!account) return null;
+  return sign(`staff:${account}:${accessToken}`);
 }
 
 export async function passwordSignIn(email: string, password: string): Promise<AuthResult> {
@@ -154,6 +161,7 @@ export async function linkAndSignIn(authUserId: string, email: string, emailVeri
   const payload = `${profileId}.${authUserId}.${exp}`;
   const opts = { httpOnly: true, sameSite: 'lax' as const, secure: process.env.NODE_ENV === 'production', path: '/', maxAge: MAX_AGE };
   jar.set(ACCOUNT_COOKIE, `${payload}.${sign(payload)}`, opts);
+  jar.delete(STAFF_COOKIE);
   // The guest identity becomes the account's profile, so existing ownership checks keep working.
   jar.set(GUEST_COOKIE, signGuest(profileId), { ...opts, maxAge: 60 * 60 * 24 * 90 });
   return { profileId, claimed };
@@ -162,5 +170,6 @@ export async function linkAndSignIn(authUserId: string, email: string, emailVeri
 export async function signOut(): Promise<void> {
   const jar = await cookies();
   jar.delete(ACCOUNT_COOKIE);
+  jar.delete(STAFF_COOKIE);
   jar.delete(GUEST_COOKIE);
 }

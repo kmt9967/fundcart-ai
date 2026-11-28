@@ -49,6 +49,80 @@ async function reconcile(order: string, cap: string | null, status: string, amou
   return (await run('select reconcile_contribution($1,$2,$3,$4,$5) as state', [order, cap, status, amount, 'USD']))[0] as { state: string };
 }
 
+it('claims a contribution capture once across concurrent callers and preserves its hold', async () => {
+  const [order] = await fixture(1);
+  const claims = await Promise.all(Array.from({ length: 8 }, () =>
+    run('select claim_payment_capture($1) as result', [order])));
+  expect(claims.flat().filter(row => row.result === 'claimed')).toHaveLength(1);
+  expect(claims.flat().filter(row => row.result === 'recheck')).toHaveLength(7);
+  expect(await run('select state from contribution_reservations where payment_order_id = $1', [order])).toEqual([{ state: 'held' }]);
+  expect(await run(`select event_type from payment_events where payment_order_id = $1 and event_type = 'capture.started'`, [order]))
+    .toEqual([{ event_type: 'capture.started' }]);
+  expect(await run(`select has_function_privilege('anon', 'public.claim_payment_capture(uuid)', 'EXECUTE') as allowed`))
+    .toEqual([{ allowed: false }]);
+});
+
+it('schedules an uncertain purchase for one readback per poll interval', async () => {
+  const [order] = await fixture(1);
+  await run("update payment_orders set kind = 'purchase', campaign_id = null where id = $1", [order]);
+  expect(await run('select claim_payment_capture($1) as result', [order])).toEqual([{ result: 'claimed' }]);
+  await run("update payment_capture_attempts set started_at = now() - interval '2 minutes' where payment_order_id = $1", [order]);
+  expect(await run('select * from claim_purchase_rechecks()')).toContainEqual({ paypal_order_id: order });
+  expect(await run('select * from claim_purchase_rechecks()')).not.toContainEqual({ paypal_order_id: order });
+  expect(await run('select claim_payment_capture($1) as result', [order])).toEqual([{ result: 'recheck' }]);
+});
+
+it('requires two different staff accounts for an immutable payment review, and rejects replay or stale evidence', async () => {
+  const [order, staleOrder, rejectedOrder, expiredOrder] = await fixture(4, 3000);
+  const requester = randomUUID();
+  const reviewer = randomUUID();
+  await run(`insert into profiles(id,auth_user_id,role) values ($1,gen_random_uuid(),'moderator'),($2,gen_random_uuid(),'admin')`, [requester, reviewer]);
+  for (const id of [order, staleOrder, rejectedOrder, expiredOrder]) expect(await reserve(id)).toEqual({ state: 'held' });
+  await run('update contribution_reservations set last_checked_at = now() where payment_order_id = $1', [order]);
+  const create = async (id: string) => (await run('select request_payment_review($1,$2) as id', [id, requester]))[0].id;
+  const decide = async (id: string, actor: string, approve = true) =>
+    (await run('select decide_payment_review($1,$2,$3) as ok', [id, actor, approve]))[0].ok;
+  const first = await create(order);
+  expect(first).toBeTruthy();
+  expect(await create(order)).toBeNull();
+  expect(await decide(first, requester)).toBe(false);
+  const approvals = await Promise.all([decide(first, reviewer), decide(first, reviewer)]);
+  expect(approvals.sort()).toEqual([false, true]);
+  expect(await run('select state,last_checked_at from contribution_reservations where payment_order_id=$1', [order]))
+    .toEqual([{ state: 'held', last_checked_at: null }]);
+  expect(await run('select decided_by,decision from payment_review_decisions where request_id=$1', [first]))
+    .toEqual([{ decided_by: reviewer, decision: 'approved' }]);
+  const stale = await create(staleOrder);
+  await run("update payment_orders set status='REVIEW_REQUIRED' where id=$1", [staleOrder]);
+  expect(await decide(stale, reviewer)).toBe(false);
+  const rejected = await create(rejectedOrder);
+  expect(await decide(rejected, reviewer, false)).toBe(true);
+  expect(await decide(rejected, reviewer)).toBe(false);
+  const expired = await create(expiredOrder);
+  await run("update payment_review_requests set expires_at=now() - interval '1 second' where id=$1", [expired]);
+  expect(await decide(expired, reviewer)).toBe(false);
+  expect(await run(`select has_function_privilege('authenticated', 'public.decide_payment_review(uuid,uuid,boolean)', 'EXECUTE') as allowed`))
+    .toEqual([{ allowed: false }]);
+});
+
+it('deduplicates financial alerts and stores delivery and staff acknowledgment independently', async () => {
+  const requester = randomUUID();
+  const stranger = randomUUID();
+  await run(`insert into profiles(id,auth_user_id,role) values ($1,gen_random_uuid(),'moderator'),($2,gen_random_uuid(),'user')`, [requester, stranger]);
+  await run(`select queue_financial_alert('aged_holds','warning',2)`);
+  await run(`select queue_financial_alert('aged_holds','warning',2)`);
+  const first = await run('select * from claim_financial_alerts()');
+  expect(first).toHaveLength(1);
+  const id = first[0].id;
+  expect(await run('select * from claim_financial_alerts()')).toHaveLength(0);
+  expect(await run('select acknowledge_financial_alert($1,$2) as ok', [id, stranger])).toEqual([{ ok: false }]);
+  expect(await run('select acknowledge_financial_alert($1,$2) as ok', [id, requester])).toEqual([{ ok: true }]);
+  expect(await run('select acknowledge_financial_alert($1,$2) as ok', [id, requester])).toEqual([{ ok: false }]);
+  await run('select finish_financial_alert($1)', [id]);
+  expect(await run('select delivered_at is not null as delivered, acknowledged_by from financial_alerts where id=$1', [id]))
+    .toEqual([{ delivered: true, acknowledged_by: requester }]);
+});
+
 it.each([false, true])('limits funding across ten orders, same contributor=%s', async sameOwner => {
   const orders = await fixture(10, 1000, sameOwner);
   const results = await Promise.all(orders.map(reserve));

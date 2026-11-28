@@ -10,6 +10,10 @@ const session = '10000000-0000-4000-8000-000000000002';
 const moderator = '10000000-0000-4000-8000-000000000003';
 const other = '10000000-0000-4000-8000-000000000004';
 const accountId = '20000000-0000-4000-8000-000000000001';
+const staffAccountId = '20000000-0000-4000-8000-000000000003';
+const factorId = '20000000-0000-4000-8000-000000000008';
+const authSessions = new Map();
+let factor = null;
 const campaignId = '30000000-0000-4000-8000-000000000001';
 const campaign = {
   id: campaignId, slug: 'fixture-campaign', title: 'Fixture study laptop', creator_name: 'Fixture creator',
@@ -36,7 +40,44 @@ const savedSession = {
 
 createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
+  if (url.pathname.startsWith('/auth/v1/')) {
+    const path = url.pathname.slice('/auth/v1'.length);
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const payload = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : {};
+    const bearer = request.headers.authorization?.slice('Bearer '.length);
+    const providerSession = authSessions.get(bearer);
+    const user = { id: staffAccountId, factors: factor ? [factor] : [] };
+    let result;
+    if (path === '/token' && payload.email === 'local@example.invalid' && payload.password === 'fixture-staff-password') {
+      const accessToken = randomUUID();
+      authSessions.set(accessToken, {});
+      result = { user, access_token: accessToken };
+    } else if (providerSession && path === '/user') {
+      result = user;
+    } else if (providerSession && path === '/factors' && !factor && payload.factor_type === 'totp') {
+      factor = { id: factorId, factor_type: 'totp', status: 'unverified' };
+      result = { id: factorId, totp: { secret: 'FIXTURESETUPKEY' } };
+    } else if (providerSession && factor && path === `/factors/${factorId}/challenge`) {
+      providerSession.challenge = randomUUID();
+      result = { id: providerSession.challenge };
+    } else if (providerSession && factor && path === `/factors/${factorId}/verify` &&
+      payload.challenge_id === providerSession.challenge && payload.code === '123456') {
+      factor.status = 'verified';
+      const timestamp = Math.floor(Date.now() / 1000);
+      const claims = { sub: staffAccountId, exp: timestamp + 600, aal: 'aal2', amr: [{ method: 'totp', timestamp }] };
+      const accessToken = `fixture.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.${randomUUID()}`;
+      authSessions.set(accessToken, {});
+      result = { access_token: accessToken };
+    }
+    response.writeHead(result ? 200 : 401, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify(result || {}));
+    return;
+  }
   let body = [];
+  if (request.method === 'POST' && url.pathname === '/rest/v1/rpc/rate_limit_hit') {
+    body = [{ allowed: true, retry_after: 0 }];
+  }
   if (url.pathname === '/rest/v1/shopping_preferences') {
     const owner = url.searchParams.get('owner_id')?.slice(3);
     if (request.method === 'POST') {
@@ -103,7 +144,7 @@ createServer(async (request, response) => {
   if (request.method === 'GET' && url.pathname === '/rest/v1/profiles') {
     const requested = url.searchParams.get('id')?.slice(3);
     if ([profile, moderator, other].includes(requested)) body = [{
-      id: requested, auth_user_id: accountId, role: requested === moderator ? 'moderator' : 'user',
+      id: requested, auth_user_id: requested === moderator ? staffAccountId : accountId, role: requested === moderator ? 'moderator' : 'user',
       email: 'local@example.invalid', email_verified: false,
     }];
   }

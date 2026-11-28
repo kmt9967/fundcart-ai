@@ -169,7 +169,7 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
   test.skip(process.env.E2E_PHASE2_FIXTURE !== '1', 'Requires the loopback Phase 2 fixture');
   async function signIn(lastDigit: number) {
     const profile = `10000000-0000-4000-8000-00000000000${lastDigit}`;
-    const account = '20000000-0000-4000-8000-000000000001';
+    const account = lastDigit === 3 ? '20000000-0000-4000-8000-000000000003' : '20000000-0000-4000-8000-000000000001';
     const payload = `${profile}.${account}.${Math.floor(Date.now() / 1000) + 600}`;
     const signature = createHmac('sha256', 'phase-two-local-fixture').update(`acct:${payload}`).digest('base64url');
     const guest = createHmac('sha256', 'phase-two-local-fixture').update(profile).digest('base64url').slice(0, 32);
@@ -219,8 +219,33 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
   }
 
   await signIn(3);
+  const moderationResponse = await page.request.post('/api/admin/moderation', { data: {
+    campaignId: '30000000-0000-4000-8000-000000000001', decision: 'approve',
+  } });
+  expect(moderationResponse.status()).toBe(403);
+  expect((await moderationResponse.json()).code).toBe('staff_verification_required');
+  expect((await page.request.get('/api/admin/moderation')).status()).toBe(403);
+  expect((await page.request.post('/api/admin/reconciliation', { data: {} })).status()).toBe(403);
   await page.goto('/admin/moderation');
+  await expect(page.getByRole('heading', { name: 'Verify staff access' })).toBeVisible();
+  await page.getByLabel('Account password').fill('fixture-staff-password');
+  await page.getByRole('button', { name: 'Continue' }).click();
+  const enroll = page.getByRole('button', { name: 'Set up authenticator' });
+  const code = page.getByLabel('Authenticator code');
+  await expect(enroll.or(code)).toBeVisible();
+  if (await enroll.isVisible()) {
+    await enroll.click();
+    await expect(page.getByText('FIXTURESETUPKEY')).toBeVisible();
+  }
+  await code.fill('000000');
+  await page.getByRole('button', { name: 'Verify', exact: true }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Staff verification failed' })).toBeVisible();
+  await code.fill('123456');
+  await page.getByRole('button', { name: 'Verify', exact: true }).click();
   await expect(page.getByTestId('queue-item')).toHaveCount(1);
+  expect((await page.request.get('/api/admin/moderation')).status()).toBe(200);
+  expect((await page.request.post('/api/admin/moderation', { data: {} })).status()).toBe(400);
+  expect((await page.request.post('/api/admin/reconciliation', { data: {} })).status()).toBe(400);
   await page.getByRole('link', { name: 'Reported 0' }).click();
   await expect(page.getByTestId('queue-empty')).toBeVisible();
   await page.getByRole('link', { name: 'Pending review 1' }).click();
@@ -235,6 +260,8 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     await page.screenshot({ path: testInfo.outputPath(`moderator-review-${width}.png`), fullPage: true });
   }
+  await page.goto('/admin/reconciliation');
+  await expect(page.getByRole('heading', { name: 'Payment reconciliation' })).toBeVisible();
 });
 
 test('Phase 2 authenticated wizard fixture validates, restores and submits its draft', async ({ page, baseURL }, testInfo) => {

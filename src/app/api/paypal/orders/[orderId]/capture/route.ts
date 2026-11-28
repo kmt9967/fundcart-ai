@@ -15,6 +15,6 @@ export async function POST(req: Request, ctx: { params: Promise<{ orderId: strin
   if (!userId) return Response.json({ error: 'Unknown order.' }, { status: 404 });
   const outcome = await captureAndRecord(orderId, { source: 'api', userId }).catch(() => null);
   if (!outcome) return Response.json({ error: 'Payment confirmation is temporarily unavailable.' }, { status: 503 });
-  const status = outcome.state === 'completed' ? 200 : outcome.state === 'pending' ? 202 : (outcome.state === 'not_approved' || outcome.state === 'approval_required' || outcome.state === 'campaign_closed') ? 409 : outcome.state === 'not_found' ? 404 : 502;
+  const status = outcome.state === 'completed' ? 200 : ['pending', 'reconciliation_pending'].includes(outcome.state) ? 202 : (outcome.state === 'not_approved' || outcome.state === 'approval_required' || outcome.state === 'campaign_closed') ? 409 : outcome.state === 'not_found' ? 404 : 502;
   return Response.json(outcome, { status });
 }

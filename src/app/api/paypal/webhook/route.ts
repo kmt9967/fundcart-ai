@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { verifyWebhook } from '@/lib/paypal';
 import { applyRefund, captureAndRecord, logPaymentEvent } from '@/lib/payments';
 import { toCents } from '@/lib/money';
+import { recordSecurityEvent } from '@/lib/security-events';
 
 export const runtime = 'nodejs';
 
@@ -29,6 +30,10 @@ export async function POST(req: Request) {
 
   const { id, event_type: type, resource } = parsed.data;
   const orderId = type.startsWith('CHECKOUT.ORDER') ? resource.id : resource.supplementary_data?.related_ids?.order_id;
+  async function pending(message: string, status = 503) {
+    await recordSecurityEvent('paypal_webhook_processing_failed', 'warn', 'paypal_webhook');
+    return new Response(message, { status });
+  }
   try {
     if (type === 'PAYMENT.CAPTURE.REFUNDED' || type === 'PAYMENT.CAPTURE.REVERSED') {
       const reversed = type === 'PAYMENT.CAPTURE.REVERSED';
@@ -39,8 +44,8 @@ export async function POST(req: Request) {
         return new Response('invalid adjustment', { status: 400 });
       }
       const outcome = await applyRefund({ eventId: id, resourceId: resource.id, captureId, currency: amount.currency_code, amountCents: toCents(amount.value), reversed });
-      if (outcome === 'missing') return new Response('capture reconciliation pending', { status: 503 });
-      if (outcome === 'mismatch') return new Response('adjustment mismatch', { status: 409 });
+      if (outcome === 'missing') return pending('capture reconciliation pending');
+      if (outcome === 'mismatch') return pending('adjustment mismatch', 409);
       return Response.json({ ok: true, duplicate: outcome === 'duplicate', unsupported: outcome === 'unsupported' });
     }
 
@@ -51,11 +56,11 @@ export async function POST(req: Request) {
       const observed = outcome.state === 'completed'
         || (type === 'PAYMENT.CAPTURE.PENDING' && outcome.state === 'pending')
         || (outcome.state === 'not_approved' && ['VOIDED','DENIED','DECLINED','FAILED'].includes(outcome.status));
-      if (!observed) return new Response('order reconciliation pending', { status: 503 });
+      if (!observed) return pending('order reconciliation pending');
     }
     const fresh = await logPaymentEvent({ paypalOrderId: orderId, source: 'webhook', eventType: type, paypalEventId: id, status: resource.status, summary: { resourceId: resource.id } });
     return Response.json({ ok: true, duplicate: !fresh });
   } catch {
-    return new Response('reconciliation temporarily unavailable', { status: 503 });
+    return pending('reconciliation temporarily unavailable');
   }
 }

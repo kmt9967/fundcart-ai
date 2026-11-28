@@ -1,10 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const doubles = vi.hoisted(() => ({ verify: vi.fn(), adjustment: vi.fn(), capture: vi.fn(), log: vi.fn() }));
+const doubles = vi.hoisted(() => ({ verify: vi.fn(), adjustment: vi.fn(), capture: vi.fn(), log: vi.fn(), security: vi.fn() }));
 vi.mock('@/lib/paypal', () => ({ verifyWebhook: doubles.verify }));
 vi.mock('@/lib/payments', () => ({
   applyRefund: doubles.adjustment, captureAndRecord: doubles.capture, logPaymentEvent: doubles.log,
 }));
+vi.mock('@/lib/security-events', () => ({ recordSecurityEvent: doubles.security }));
 
 import { POST } from '@/app/api/paypal/webhook/route';
 
@@ -29,11 +30,13 @@ describe('Verified webhook reconciliation boundary', () => {
     doubles.verify.mockResolvedValue(false);
     expect((await send(refund)).status).toBe(401);
     expect(doubles.adjustment).not.toHaveBeenCalled();
+    expect(doubles.security).not.toHaveBeenCalled();
   });
 
   it('WC-126 retries an adjustment whose original capture has not been recorded', async () => {
     doubles.adjustment.mockResolvedValueOnce('missing').mockResolvedValueOnce('applied').mockResolvedValueOnce('duplicate');
     expect((await send(refund)).status).toBe(503);
+    expect(doubles.security).toHaveBeenCalledWith('paypal_webhook_processing_failed', 'warn', 'paypal_webhook');
     expect((await send(refund)).status).toBe(200);
     expect(await (await send(refund)).json()).toMatchObject({ duplicate: true });
     expect(doubles.adjustment).toHaveBeenCalledWith({

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { db } from '@/lib/db';
-import { currentModerator, moderationQueue } from '@/lib/moderators';
+import { currentModerator, moderationQueue, staffAccount } from '@/lib/moderators';
 import { recordSecurityEvent } from '@/lib/security-events';
 import { redactPii } from '@/lib/shopping/safety';
 import { cleanText } from '@/lib/channel3';
@@ -14,11 +14,17 @@ const Body = z.object({
   note: z.string().trim().max(300).optional().default(''),
 });
 
+async function denied() {
+  return Response.json(await staffAccount()
+    ? { error: 'Verify staff access to continue.', code: 'staff_verification_required' }
+    : { error: 'Moderators only.' }, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+}
+
 // Moderator-only. Function-level authorization on every call (role from the signed-in account's
 // database row). A moderator cannot decide on their own campaign. Every decision is logged.
 export async function GET() {
   const mod = await currentModerator();
-  if (!mod) return Response.json({ error: 'Moderators only.' }, { status: 403 });
+  if (!mod) return denied();
   return Response.json({ items: await moderationQueue(mod.profileId) }, { headers: { 'cache-control': 'no-store' } });
 }
 
@@ -26,7 +32,7 @@ const STATUS: Record<string, string> = { approve: 'approved', reject: 'rejected'
 
 export async function POST(req: Request) {
   const mod = await currentModerator();
-  if (!mod) return Response.json({ error: 'Moderators only.' }, { status: 403 });
+  if (!mod) return denied();
   const p = Body.safeParse(await req.json().catch(() => null));
   if (!p.success) return Response.json({ error: 'Invalid decision.' }, { status: 400 });
   const { decision } = p.data;
