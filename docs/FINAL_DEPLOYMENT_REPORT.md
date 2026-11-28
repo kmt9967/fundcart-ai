@@ -16,7 +16,7 @@ Vercel reported preview `dpl_4Cda9RRzzJvB6HqxMekC2TZPwYfn` at `a35624fc53308469f
 
 ## Release prerequisites
 
-- Verified isolated staging database, ordered migration rehearsal through 010 and tested backup recovery.
-- Separate test accounts, catalog credentials, PayPal Sandbox buyer and merchant, webhook credentials and a test mail sink. See [Phase 2 acceptance setup](PHASE_2_STITCH.md#isolated-acceptance-commands).
-- Complete open engineering gates in the [roadmap](MASTER_IMPLEMENTATION_ROADMAP.md), run the combined release checks, and capture staging and rollback evidence.
+- Verified isolated staging database, ordered migration rehearsal through 013 and tested backup recovery. Drain prior-version capture jobs and reconcile unfinished orders before enabling the new capture claim. Rehearse disabling capture during rollback.
+- Separate test accounts including two staff authenticators, catalog credentials, PayPal Sandbox buyer and merchant, webhook credentials, an approved incident receiver and a test mail sink. See [Phase 2 acceptance setup](PHASE_2_STITCH.md#isolated-acceptance-commands).
+- Complete open engineering gates in the [roadmap](MASTER_IMPLEMENTATION_ROADMAP.md) and capture authenticated staging and rollback evidence. Vercel showed only the existing FundCart project. No authorized isolated Supabase or provider credentials were available to the workspace.
 - Keep live payments disabled while the [financial launch gates](FUNDRAISING_PRODUCTION_BLOCKERS.md) remain open.
