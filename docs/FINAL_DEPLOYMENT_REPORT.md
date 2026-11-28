@@ -10,9 +10,11 @@ Vercel Git integration built application commit `c5cec69ed6e8e45c53e7c8c029c008e
 
 These checks exercised rendering and guest access. Hosted transactions, provider behavior, migrations and rollback were not exercised.
 
+Vercel metadata also confirms that `dpl_BAbwV5oH4Yp866LQLTpLq9PzJX9y` is the later preview at `e5a3ec78d79698b5a589b8a87f96bf3546d5f633`. That commit only adds deployment documentation to `c5cec69`. Both preview records are READY. The production alias pointed to `dpl_21mkMXbZzfryUkdq2H76uWYAY9dk` at `04a12bddf99ec36c84dea641f9c824a961e987af` during inspection. Neither historical preview contains migrations 008–009.
+
 ## Release prerequisites
 
-- Verified isolated staging database, ordered migration rehearsal and tested backup recovery.
+- Verified isolated staging database, ordered migration rehearsal through 009 and tested backup recovery.
 - Separate test accounts, catalog credentials, PayPal Sandbox buyer and merchant, webhook credentials and a test mail sink. See [Phase 2 acceptance setup](PHASE_2_STITCH.md#isolated-acceptance-commands).
 - Complete open engineering gates in the [roadmap](MASTER_IMPLEMENTATION_ROADMAP.md), run the combined release checks, and capture staging and rollback evidence.
 - Keep live payments disabled while the [financial launch gates](FUNDRAISING_PRODUCTION_BLOCKERS.md) remain open.

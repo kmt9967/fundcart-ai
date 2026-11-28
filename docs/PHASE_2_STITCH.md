@@ -2,6 +2,8 @@
 
 ## Current status
 
+The integration release pass retains the existing 15-family Stitch comparisons. The direct checkout review adds a fresh quote action and signed-in shopping adds an explicit preferences disclosure. Exact visual parity remains open. Neither local fixture checks nor read-only preview rendering establish hosted acceptance.
+
 Phase 2 visual acceptance remains incomplete. This correction pass changes the shared navigation and all three screen groups against the latest approved export available locally, `stitch_fundcart_ai_redesign (1).zip`. The matrix links to four CSS widths per screen. Comparison Studio and Product Details use derived desktop layouts because approved desktop references are unavailable. Checkout and purchase approval remain in their existing routes. The punch list below records remaining differences.
 
 | Screen | Desktop fidelity | Mobile fidelity | Functionality | Evidence | Blocker or gap |

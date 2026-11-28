@@ -4,9 +4,9 @@
 
 - [x] Active scope remains PayPal Sandbox with no new live payment path.
 - [x] Local negative tests cover selected capture ownership, approval, webhook retry, privacy and data boundaries.
-- [x] Migrations 001–007 apply in an isolated embedded PostgreSQL test. Adjustment rollback and deduplication are exercised.
-- [ ] Apply migrations 001–007 in an isolated staging Supabase project, verify service role permissions, and exercise signed PayPal Sandbox checkout, captures, multiple partial refunds and reversals.
-- [ ] Exercise simultaneous contributors and different browser sessions with a reservation strategy. Reconcile prior captures and provider discrepancies.
+- [x] Migrations 001–009 apply in an isolated embedded PostgreSQL test. Adjustment rollback and deduplication are exercised.
+- [ ] Apply migrations 001–009 in an isolated staging Supabase project, verify service role permissions, and exercise signed PayPal Sandbox checkout, captures, multiple partial refunds and reversals.
+- [ ] Run hosted concurrent Sandbox capture and reconciliation with migration 008. Rehearse draining old workers, resolving previous pending orders and handling quarantined captures.
 - [ ] Complete staff authentication and privilege controls, escalation and appeals, token-bound confirmation, identity verification and privacy retention workflows.
 - [ ] Complete provider, legal, custody, settlement, jurisdiction and merchant requirements in [production blockers](FUNDRAISING_PRODUCTION_BLOCKERS.md).
 - [ ] Verify desktop, mobile, Urdu RTL, and screen-reader behavior for the complete fundraising and moderation journeys on approved Stitch screens.

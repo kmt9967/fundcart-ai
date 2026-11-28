@@ -25,6 +25,7 @@ const publicCampaigns = [
 ].map(row => ({ ...row, visibility: 'public', moderation_status: 'approved', is_demo_seed: true }));
 
 const savedBundles = new Map();
+const preferences = new Map();
 const savedSession = {
   id: '10000000-0000-4000-8000-000000000009', user_id: profile, created_at: campaign.created_at,
   prompt: 'Fixture laptop search', safety: { notices: [] },
@@ -36,6 +37,20 @@ const savedSession = {
 createServer(async (request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1');
   let body = [];
+  if (url.pathname === '/rest/v1/shopping_preferences') {
+    const owner = url.searchParams.get('owner_id')?.slice(3);
+    if (request.method === 'POST') {
+      const data = [];
+      for await (const chunk of request) data.push(chunk);
+      const { owner_id, ...settings } = JSON.parse(Buffer.concat(data).toString());
+      preferences.set(owner_id, settings);
+      response.writeHead(201);
+      response.end();
+      return;
+    }
+    if (request.method === 'GET') body = preferences.has(owner) ? [preferences.get(owner)] : [];
+    if (request.method === 'DELETE') preferences.delete(owner);
+  }
   if (url.pathname === '/rest/v1/saved_shopping_bundles') {
     const owner = url.searchParams.get('owner_id')?.slice(3);
     if (request.method === 'POST') {

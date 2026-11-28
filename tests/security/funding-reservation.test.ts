@@ -1,0 +1,135 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+
+const url = process.env.FUNDCART_RESERVATION_TEST_URL;
+if (url) {
+  const parsed = new URL(url);
+  if (parsed.hostname !== '127.0.0.1' || parsed.pathname !== '/fundcart_reservations_test') {
+    throw new Error('Reservation suite requires a disposable loopback database named fundcart_reservations_test.');
+  }
+}
+const pool = url ? new Pool({ connectionString: url, max: 15 }) : null;
+const embedded = !pool ? new PGlite({ extensions: { pgcrypto } }) : null;
+const run = async (sql: string, args: unknown[] = []) => {
+  if (pool) return (await pool.query(sql, args)).rows;
+  return (await embedded!.query(sql, args)).rows;
+};
+const setup = (sql: string) => pool ? pool.query(sql) : embedded!.exec(sql);
+
+beforeAll(async () => {
+  await setup('create role anon; create role authenticated; create role service_role;');
+  for (const migration of readdirSync('db/migrations').filter(name => name.endsWith('.sql')).sort()) {
+    await setup(readFileSync(`db/migrations/${migration}`, 'utf8'));
+  }
+}, 25000);
+afterAll(() => pool?.end() ?? embedded?.close());
+
+async function fixture(count: number, target = 1000, sameOwner = false) {
+  const profiles = Array.from({ length: sameOwner ? 1 : count }, () => randomUUID());
+  const campaign = randomUUID();
+  await run('insert into profiles(id) select unnest($1::uuid[])', [profiles]);
+  await run(`insert into campaigns (id,slug,owner_id,creator_name,title,story,item_price_cents,target_cents,status,moderation_status)
+    values($1,$1::uuid::text,$2,'Fixture','Fixture','Fixture',$3,$3,'active','approved')`, [campaign, profiles[0], target]);
+  const orders = Array.from({ length: count }, () => randomUUID());
+  for (let i = 0; i < orders.length; i++) {
+    await run(`insert into payment_orders (id,kind,campaign_id,user_id,paypal_order_id,amount_cents)
+      values($1,'contribution',$2,$3,$1::uuid::text,500)`, [orders[i], campaign, profiles[sameOwner ? 0 : i]]);
+  }
+  return orders;
+}
+
+async function reserve(order: string) {
+  return (await run('select reserve_contribution($1) as state', [order]))[0] as { state: string };
+}
+async function reconcile(order: string, cap: string | null, status: string, amount: number | null = 500) {
+  return (await run('select reconcile_contribution($1,$2,$3,$4,$5) as state', [order, cap, status, amount, 'USD']))[0] as { state: string };
+}
+
+it.each([false, true])('limits funding across ten orders, same contributor=%s', async sameOwner => {
+  const orders = await fixture(10, 1000, sameOwner);
+  const results = await Promise.all(orders.map(reserve));
+  expect(results.filter(row => row.state === 'held')).toHaveLength(2);
+  expect(results.filter(row => row.state === 'capacity')).toHaveLength(8);
+  const winners = orders.filter((_, index) => results[index].state === 'held');
+  expect(await reserve(winners[0])).toEqual({ state: 'held' });
+  expect((await run('select count(*)::int as n from payment_events where payment_order_id = $1', [winners[0]]))[0]).toEqual({ n: 1 });
+  const captureId = randomUUID();
+  expect(await reconcile(winners[0], captureId, 'COMPLETED')).toEqual({ state: 'settled' });
+  expect(await reconcile(winners[0], captureId, 'COMPLETED')).toEqual({ state: 'duplicate' });
+  expect(await reconcile(winners[0], captureId, 'PENDING')).toEqual({ state: 'ignored' });
+  expect(await reconcile(winners[1], captureId, 'COMPLETED')).toEqual({ state: 'exception' });
+});
+
+it('reconciles pending, late, failed and unreserved outcomes without recycling uncertain money', async () => {
+  const [first, second, third] = await fixture(3, 500);
+  await reserve(first);
+  const capture = randomUUID();
+  expect(await reconcile(first, capture, 'PENDING')).toEqual({ state: 'pending' });
+  expect((await run('select * from claim_contribution_rechecks()')).length).toBeGreaterThan(0);
+  await run("update contribution_reservations set expires_at = now() - interval '1 minute' where payment_order_id = $1", [first]);
+  expect(await reserve(first)).toEqual({ state: 'closed' });
+  expect(await reserve(second)).toEqual({ state: 'capacity' });
+  expect(await reconcile(first, capture, 'COMPLETED')).toEqual({ state: 'settled' });
+  const refund = randomUUID();
+  expect((await run('select apply_contribution_adjustment($1,$1,$2,$3,$4,false) as state', [refund, capture, 'USD', 250]))[0]).toEqual({ state: 'applied' });
+  expect(await reserve(second)).toEqual({ state: 'capacity' });
+  await run('select apply_contribution_adjustment($1,$1,$2,$3,$4,false)', [randomUUID(), capture, 'USD', 250]);
+  expect(await reserve(second)).toEqual({ state: 'held' });
+  expect(await reconcile(second, null, 'VOIDED', null)).toEqual({ state: 'released' });
+  expect(await reconcile(second, null, 'VOIDED', null)).toEqual({ state: 'ignored' });
+  expect(await reserve(third)).toEqual({ state: 'held' });
+  const failed = randomUUID();
+  expect(await reconcile(third, failed, 'COMPLETED', 501)).toEqual({ state: 'exception' });
+  expect(await reconcile(third, failed, 'COMPLETED', 501)).toEqual({ state: 'exception' });
+  expect((await run("select count(*)::int as n from payment_events where payment_order_id = $1 and event_type = 'reservation.exception'", [third]))[0]).toEqual({ n: 1 });
+  expect(await reconcile(third, failed, 'FAILED')).toEqual({ state: 'released' });
+  expect(await reconcile(second, randomUUID(), 'COMPLETED')).toEqual({ state: 'exception' });
+});
+
+it('rolls back the credit and hold transition if the audit write fails', async () => {
+  const [order] = await fixture(1, 500);
+  await reserve(order);
+  await setup(`create function reject_reservation_audit() returns trigger language plpgsql as
+    $$ begin if new.event_type = 'reservation.settled' then raise exception 'fixture audit failure'; end if; return new; end $$;
+    create trigger reject_reservation_audit before insert on payment_events for each row execute function reject_reservation_audit();`);
+  const capture = randomUUID();
+  await expect(reconcile(order, capture, 'COMPLETED')).rejects.toThrow('fixture audit failure');
+  expect((await run('select * from contributions where payment_order_id = $1', [order]))).toHaveLength(0);
+  expect(await reserve(order)).toEqual({ state: 'held' });
+  await setup('drop trigger reject_reservation_audit on payment_events');
+  expect(await reconcile(order, capture, 'COMPLETED')).toEqual({ state: 'settled' });
+  expect((await run(`select has_function_privilege('anon','public.reserve_contribution(uuid)','EXECUTE') as allowed`))[0]).toEqual({ allowed: false });
+});
+
+
+it.skipIf(!pool)('blocks the competing transaction until the first campaign reservation commits', async () => {
+  const [first, second] = await fixture(2, 500);
+  const transaction = await pool!.connect();
+  try {
+    await transaction.query('begin');
+    await transaction.query('select reserve_contribution($1)', [first]);
+    let finished = false;
+    const competitor = reserve(second).finally(() => { finished = true; });
+    await new Promise(resolve => setTimeout(resolve, 75));
+    expect(finished).toBe(false);
+    await transaction.query('commit');
+    expect(await competitor).toEqual({ state: 'capacity' });
+  } finally {
+    await transaction.query('rollback').catch(() => {});
+    transaction.release();
+  }
+});
+
+
+it('keeps preferences private and rejects unsupported currency and budgets', async () => {
+  const profile = randomUUID();
+  await run('insert into profiles(id) values ($1)', [profile]);
+  await run("insert into shopping_preferences(owner_id,enabled,currency,budget_amount) values($1,true,'EUR',500)", [profile]);
+  await expect(run("update shopping_preferences set currency = 'XXX' where owner_id = $1", [profile])).rejects.toThrow('check constraint');
+  await expect(run('update shopping_preferences set budget_amount = -1 where owner_id = $1', [profile])).rejects.toThrow('check constraint');
+  expect((await run("select has_table_privilege('authenticated','public.shopping_preferences','SELECT') as allowed"))[0]).toEqual({ allowed: false });
+});

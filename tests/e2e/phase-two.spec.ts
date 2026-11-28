@@ -327,6 +327,17 @@ test('Phase 2 account shopping persists across independent contexts and is priva
     expect(denied.ok()).toBe(true);
     expect(await denied.json()).toEqual([]);
 
+    const preferences = '/api/assistant/preferences';
+    const settings = { enabled: true, currency: 'EUR', budget_amount: 600, brands: ['Lenovo'], categories: ['Laptops'] };
+    expect((await source.request.put(preferences, { data: settings })).status()).toBe(204);
+    const restored = await reopened.request.get(preferences);
+    expect(await restored.json()).toEqual(settings);
+    expect(await (await unrelated.request.get(preferences)).json()).toBeNull();
+    expect((await source.request.put(preferences, { data: { ...settings, enabled: false } })).status()).toBe(204);
+    expect(await (await reopened.request.get(preferences)).json()).toEqual({ ...settings, enabled: false });
+    expect((await source.request.delete(preferences)).status()).toBe(204);
+    expect(await (await reopened.request.get(preferences)).json()).toBeNull();
+
     const history = '/api/assistant/history/10000000-0000-4000-8000-000000000009';
     const savedSet = { name: 'Independent context result', compare: ['fixture-A', 'fixture-B'] };
     expect((await unrelated.request.patch(history, { data: savedSet })).status()).toBe(404);

@@ -1,5 +1,4 @@
 import { expect, type Page, type Frame } from '@playwright/test';
-// @ts-expect-error -- pg ships no bundled types; only the local operator fixture below uses it.
 import pg from 'pg';
 
 /** Click the PayPal button inside its iframe and complete Sandbox approval in the popup. */

@@ -1,16 +1,20 @@
 import Link from 'next/link';
-import { findRecentProduct } from '@/lib/channel3';
+import { fetchLiveProduct, findRecentProduct } from '@/lib/channel3';
 import { DirectCheckout } from './DirectCheckout';
 import { getT } from '@/i18n/server';
 
 export const dynamic = 'force-dynamic';
 
-export default async function CheckoutPage({ params }: { params: Promise<{ externalId: string }> }) {
-  const { externalId } = await params;
-  const { t, dateTime } = await getT();
-  const product = /^[A-Za-z0-9_-]{3,40}$/.test(externalId) ? await findRecentProduct(externalId).catch(() => null) : null;
+export default async function CheckoutPage({ params, searchParams }: { params: Promise<{ externalId: string }>; searchParams: Promise<{ quote?: string }> }) {
+  const [{ externalId }, { quote }, { t, dateTime, locale }] = await Promise.all([params, searchParams, getT()]);
+  const valid = /^[A-Za-z0-9_-]{3,40}$/.test(externalId);
+  const refreshLabel = { en: 'Refresh catalog quote', ur: 'کیٹلاگ قیمت تازہ کریں', es: 'Actualizar cotización', fr: 'Actualiser le prix du catalogue' }[locale];
+  const retry = valid ? <form action={`/checkout/${externalId}`}><button className="btn btn-ghost" name="quote" value="refresh">{refreshLabel}</button></form> : null;
+  const refreshed = valid && quote === 'refresh' ? await fetchLiveProduct(externalId) : null;
+  const product = refreshed ? (refreshed.state === 'ok' ? refreshed.product : null)
+    : valid ? await findRecentProduct(externalId).catch(() => null) : null;
   if (!product || product.priceCents == null) {
-    return <div className="mx-auto max-w-xl px-4 py-20 text-center"><h1 className="text-2xl font-extrabold">{t('co.unavailable')}</h1><p className="mt-2 text-mute">{t('co.unavailableBody')}</p><Link href="/assistant" className="btn btn-primary mt-6">{t('co.back')}</Link></div>;
+    return <div className="mx-auto max-w-xl px-4 py-20 text-center"><h1 className="text-2xl font-extrabold">{t('co.unavailable')}</h1><p className="mt-2 text-mute">{t('co.unavailableBody')}</p><div className="mt-6 flex flex-wrap justify-center gap-2">{retry}<Link href="/assistant" className="btn btn-primary">{t('co.back')}</Link></div></div>;
   }
   return (
     <div className="mx-auto max-w-4xl px-4 py-6 sm:px-6 sm:py-10">
@@ -26,9 +30,10 @@ export default async function CheckoutPage({ params }: { params: Promise<{ exter
             <h2 className="mt-1 font-bold leading-snug" dir="auto">{product.title}</h2>
             <ul className="mt-3 space-y-1 text-xs text-mute">{product.keyFeatures.slice(0, 4).map(f => <li key={f}>• {f}</li>)}</ul>
             <p className="mt-3 text-xs text-mute">{t('co.priceRetrieved', { time: dateTime(product.fetchedAt) })}</p>
+            <div className="mt-3">{retry}</div>
           </div>
         </div>
-        <DirectCheckout externalId={product.externalId} priceCents={product.priceCents} merchantDomain={product.merchantDomain} clientId={process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || ''} />
+        <DirectCheckout key={product.fetchedAt} externalId={product.externalId} priceCents={product.priceCents} merchantDomain={product.merchantDomain} clientId={process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID || ''} />
       </div>
     </div>
   );

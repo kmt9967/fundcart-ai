@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useFormat, useLocale, useT } from '@/i18n/client';
 import { HistoryAction } from './HistoryAction';
+import { ShoppingPreferences } from './ShoppingPreferences';
 import { ImageInput } from './ImageInput';
 import { VoiceInput } from './VoiceInput';
 import { BundlePlanner } from './BundlePlanner';
@@ -160,7 +161,10 @@ export function Assistant({ initialQuery, resumeId, initialComparison = [], canS
           <textarea id="prompt" dir="auto" className="input min-h-24 resize-y" placeholder={t('assistant.placeholder')} value={prompt} onChange={e => setPrompt(e.target.value)} maxLength={600} enterKeyHint="search"
             onKeyDown={e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void run(prompt); } }} />
           <VoiceInput disabled={loading} onText={text => setPrompt(text.slice(0, 600))} />
-          {canSaveHistory && <ImageInput disabled={loading} onText={setPrompt} />}
+          {canSaveHistory && <>
+            <ImageInput disabled={loading} onText={setPrompt} />
+            <ShoppingPreferences onApply={text => setPrompt(previous => [previous.trim(), text].filter(Boolean).join('. ').slice(0, 600))} />
+          </>}
           <div className="mt-3 grid grid-cols-[minmax(0,10rem)_1fr] items-end gap-3 sm:flex sm:flex-wrap">
             <div className="sm:w-44">
               <label htmlFor="own" className="label">{t('assistant.haveLabel')}</label>
