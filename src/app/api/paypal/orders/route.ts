@@ -6,9 +6,9 @@ import { currentUserId, ensureUser } from '@/lib/identity';
 import { createOrder, PayPalError } from '@/lib/paypal';
 import { logPaymentEvent } from '@/lib/payments';
 import { getCampaignBySlug } from '@/lib/campaigns';
-import { validateContribution, formatUSD } from '@/lib/money';
+import { validateContribution } from '@/lib/money';
 import { cleanText, saveSnapshot, fetchLiveProduct } from '@/lib/channel3';
-import { checkApprovedOffer } from '@/lib/commerce-quote';
+import { campaignTerms, checkApprovedOffer, sameCampaignOffer, type CampaignTerms } from '@/lib/commerce-quote';
 import { sharedRateLimit, clientKey, bucketId } from '@/lib/ratelimit';
 import { canContribute, requestCountry, POLICY_VERSION } from '@/lib/policy';
 import { recordSecurityEvent } from '@/lib/security-events';
@@ -34,6 +34,7 @@ const Contribution = z.object({
 const Purchase = z.object({
   kind: z.literal('purchase'),
   slug: z.string().min(3).max(60),
+  quoteId: z.string().uuid().optional(),
   confirm: z.literal(true),
   approvedCents: z.number().int().positive(),
 });
@@ -135,52 +136,45 @@ export async function POST(req: Request) {
     if (!userId || userId !== campaign.owner_id) return Response.json({ error: 'Only the campaign creator can approve the purchase.' }, { status: 403 });
     if (campaign.status !== 'goal_reached') return Response.json({ error: campaign.status === 'purchased' ? 'This purchase was already completed.' : 'The funding goal has not been reached with verified contributions yet.' }, { status: 409 });
     if (totals.raisedCents < campaign.target_cents) return Response.json({ error: 'Verified contributions are below the target.' }, { status: 409 });
-    // Re-quote before purchase: the live price must still be covered (item price + the disclosed buffer).
-    if (!product?.external_id) return Response.json({ error: 'A current product quote is unavailable.' }, { status: 503 });
-    const amount = campaign.item_price_cents;
-    if (p.data.approvedCents !== amount) return Response.json({ error: 'Review the current campaign amount before approving checkout.', code: 'offer_changed' }, { status: 409 });
-    if (product?.external_id) {
-      const live = await fetchLiveProduct(product.external_id);
-      const covered = campaign.item_price_cents + Number(campaign.buffer_cents ?? 0);
-      if (live.state === 'gone' || (live.state === 'ok' && live.product.priceCents == null)) {
-        await logPaymentEvent({ source: 'system', eventType: 'purchase.blocked_unavailable', status: 'BLOCKED', summary: { campaignId: campaign.id } });
-        return Response.json({ error: 'This item is no longer available from the retailer. Choose an approved equivalent and tell supporters before buying.', code: 'item_unavailable' }, { status: 409 });
-      }
-      if (live.state === 'ok' && live.product.priceCents! > covered) {
-        await db().from('campaigns').update({ live_price_cents: live.product.priceCents, price_rechecked_at: new Date().toISOString() }).eq('id', campaign.id);
-        await db().from('campaign_updates').insert({ campaign_id: campaign.id, kind: 'price_change', body: `The item's live price changed from ${formatUSD(campaign.item_price_cents)} to ${formatUSD(live.product.priceCents)}, which is more than the goal covers. The purchase is paused until the creator re-quotes or chooses an approved equivalent.` });
-        await logPaymentEvent({ source: 'system', eventType: 'purchase.blocked_price_change', status: 'BLOCKED', summary: { campaignId: campaign.id, snapshotCents: campaign.item_price_cents, liveCents: live.product.priceCents } });
-        void recordSecurityEvent('price_changed', 'info', campaign.id, { from: campaign.item_price_cents, to: live.product.priceCents });
-        return Response.json({ error: t(locale, 'trust.priceChanged', { old: formatUSD(campaign.item_price_cents), now: formatUSD(live.product.priceCents) }), code: 'price_changed' }, { status: 409 });
-      }
-      if (live.state === 'ok') {
-        if (checkApprovedOffer(live.product, { amountCents: amount, merchantDomain: product.merchant_domain }) !== 'matched') {
-          return Response.json({ error: 'The current offer is unavailable or differs from the campaign approval. Review a new quote before buying.', code: 'offer_changed' }, { status: 409 });
-        }
-        await db().from('campaigns').update({ live_price_cents: live.product.priceCents, price_rechecked_at: new Date().toISOString() }).eq('id', campaign.id);
-      } else {
-        await logPaymentEvent({ source: 'system', eventType: 'purchase.price_recheck_unavailable', status: 'WARN', summary: { campaignId: campaign.id } });
-        return Response.json({ error: 'A current product quote is unavailable.' }, { status: 503 });
-      }
+    if (!p.data.quoteId) return Response.json({ error: 'Review and approve a current campaign quote.' }, { status: 409 });
+    const quote = await db().from('campaign_purchase_quotes').select('id,original_snapshot_id,current_terms,expires_at')
+      .eq('id', p.data.quoteId).eq('campaign_id', campaign.id).eq('owner_id', userId).maybeSingle();
+    if (quote.error) return Response.json({ error: 'Quote approval is temporarily unavailable.' }, { status: 503 });
+    if (!quote.data || !product || quote.data.original_snapshot_id !== campaign.product_snapshot_id
+        || Date.parse(quote.data.expires_at) <= Date.now()) return Response.json({ error: 'The quote expired or changed.' }, { status: 409 });
+    const approved = quote.data.current_terms as CampaignTerms;
+    const amount = approved.amountCents;
+    if (p.data.approvedCents !== amount || amount > campaign.item_price_cents + Number(campaign.buffer_cents ?? 0)
+      || amount > totals.raisedCents + campaign.own_funds_cents) return Response.json({ error: 'Review the current funding and approved amount.' }, { status: 409 });
+    const refreshed = await fetchLiveProduct(approved.externalId, approved.variant);
+    const current = refreshed.state === 'ok' ? campaignTerms(refreshed.product) : null;
+    if (!current || !sameCampaignOffer(approved, current)) {
+      return Response.json({ error: 'The seller, price, or variant changed or cannot be verified. Refresh the quote.', code: 'offer_changed' }, { status: 409 });
     }
+    const accepted = await db().rpc('accept_campaign_quote', { p_quote: quote.data.id, p_owner: userId });
+    if (accepted.error) return Response.json({ error: 'Quote approval is temporarily unavailable.' }, { status: 503 });
+    if (!accepted.data) return Response.json({ error: 'This campaign already has an approval or the quote is no longer eligible.' }, { status: 409 });
+    const campaignOrderId = quote.data.id;
     const order = await createOrder({
-      referenceId: paymentOrderId, customId: campaign.id,
+      referenceId: campaignOrderId, customId: campaign.id,
       description: `Sandbox purchase: ${product?.title ?? campaign.title}`.slice(0, 127),
-      itemName: (product?.title ?? campaign.title).slice(0, 120), amountCents: amount,
+      itemName: approved.title.slice(0, 120), amountCents: amount,
       payeeEmail: env.storePayeeEmail || undefined, brandName: 'FundCart Demo Store (Sandbox)',
     });
-    const ins = await db().from('payment_orders').insert({
-      id: paymentOrderId, kind: 'purchase', campaign_id: campaign.id, user_id: userId, paypal_order_id: order.id,
+    const ins = await db().from('payment_orders').upsert({
+      id: campaignOrderId, kind: 'purchase', campaign_id: campaign.id, user_id: userId, paypal_order_id: order.id,
       amount_cents: amount, currency: 'USD', payee_email: env.storePayeeEmail || null, status: order.status,
-    });
+    }, { onConflict: 'id', ignoreDuplicates: true });
     if (ins.error) throw new Error(ins.error.message);
-    const approval = await db().from('purchase_approvals').insert({
-      payment_order_id: paymentOrderId,
+    const stored = await db().from('payment_orders').select('paypal_order_id').eq('id', campaignOrderId).maybeSingle();
+    if (stored.error || stored.data?.paypal_order_id !== order.id) throw new Error('The provider order does not match the approved quote.');
+    const approval = await db().from('purchase_approvals').upsert({
+      payment_order_id: campaignOrderId, campaign_quote_id: quote.data.id,
       campaign_id: campaign.id, user_id: userId, product_snapshot_id: campaign.product_snapshot_id, amount_cents: amount,
       approved_text: 'I approve a separate PayPal Sandbox checkout for this item. No real product will be purchased.',
-    });
+    }, { onConflict: 'campaign_quote_id', ignoreDuplicates: true });
     if (approval.error) throw new Error('Purchase approval could not be recorded.');
-    await logPaymentEvent({ paymentOrderId, paypalOrderId: order.id, source: 'api', eventType: 'purchase.approved_by_user', status: order.status, summary: { amountCents: amount, campaignId: campaign.id } });
+    await logPaymentEvent({ paymentOrderId: campaignOrderId, paypalOrderId: order.id, source: 'api', eventType: 'purchase.approved_by_user', status: order.status, summary: { amountCents: amount, campaignId: campaign.id } });
     return Response.json({ orderId: order.id });
   } catch (e) {
     const err = e as PayPalError;

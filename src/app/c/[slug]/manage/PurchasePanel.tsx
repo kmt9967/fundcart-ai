@@ -3,13 +3,38 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { PayPalCheckout, type CaptureResult } from '@/components/PayPalCheckout';
-import { useFormat, useT } from '@/i18n/client';
+import { useFormat, useLocale, useT } from '@/i18n/client';
+import type { CampaignTerms } from '@/lib/commerce-quote';
 import { Rich } from '@/components/Rich';
 
+type Quote = { id?: string; expiresAt?: string; original: CampaignTerms; current: CampaignTerms };
+
+const quoteCopy = {
+  en: ['Refresh campaign offer', 'Original offer', 'Current offer', 'The quote could not be verified or is outside your funding limit.', 'Quote expires'],
+  ur: ['مہم کی پیشکش تازہ کریں', 'اصل پیشکش', 'موجودہ پیشکش', 'پیشکش کی تصدیق ممکن نہیں یا رقم فنڈنگ کی حد سے زیادہ ہے۔', 'پیشکش کی میعاد'],
+  es: ['Actualizar oferta', 'Oferta original', 'Oferta actual', 'La oferta no se pudo verificar o supera los fondos disponibles.', 'La oferta vence'],
+  fr: ['Actualiser l’offre', 'Offre initiale', 'Offre actuelle', 'L’offre ne peut être vérifiée ou dépasse les fonds disponibles.', 'Expiration de l’offre'],
+} as const;
+
 export function PurchasePanel(p: { slug: string; status: string; clientId: string; itemTitle: string; itemPriceCents: number; raisedCents: number; ownFundsCents: number; targetCents: number }) {
-  const router = useRouter(); const t = useT(); const { usd: formatUSD } = useFormat();
+  const router = useRouter(); const t = useT(); const { usd: formatUSD, date } = useFormat();
   const [agree, setAgree] = useState(false);
   const [done, setDone] = useState<CaptureResult | null>(null);
+  const [quote, setQuote] = useState<Quote | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const [refresh, original, current, unavailable, expires] = quoteCopy[useLocale()];
+
+  async function refreshQuote() {
+    setAgree(false); setQuote(null); setBusy(true); setError(false);
+    try {
+      const res = await fetch(`/api/campaigns/${encodeURIComponent(p.slug)}/quote`, { method: 'POST' });
+      const result = await res.json().catch(() => null);
+      if (result?.original && result?.current) setQuote(result);
+      setError(!res.ok);
+    } catch { setError(true); }
+    finally { setBusy(false); }
+  }
 
   if (p.status === 'active') {
     return (
@@ -48,11 +73,24 @@ export function PurchasePanel(p: { slug: string; status: string; clientId: strin
         <div className="flex justify-between gap-3 text-xs"><dt className="text-mute">{t('pu.raisedBy')}</dt><dd className="shrink-0">{formatUSD(p.raisedCents)}</dd></div>
         <div className="flex justify-between text-xs"><dt className="text-mute">{t('pu.own')}</dt><dd>{formatUSD(p.ownFundsCents)}</dd></div>
       </dl>
-      <label className="check mt-4 min-h-12 rounded-lg border border-brand/20 bg-white p-3 text-sm"><input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} />
-        <span><Rich text={t('pu.agree', { amount: formatUSD(p.itemPriceCents) })} /></span></label>
+      <button type="button" className="btn btn-ghost mt-4" disabled={busy || agree} onClick={() => void refreshQuote()}>{busy ? '…' : refresh}</button>
+      {quote && <div className="mt-4 grid gap-2 sm:grid-cols-2">
+        {([[original, quote.original], [current, quote.current]] as const).map(([label, terms]) => (
+          <section className="min-w-0 rounded-lg border border-line p-3" key={label}>
+            <h3 className="font-bold">{label}</h3>
+            <p className="mt-1 wrap-anywhere">{terms.title}</p>
+            <p><bdi>{formatUSD(terms.amountCents)}</bdi> · <bdi>{terms.merchantDomain}</bdi></p>
+            {terms.variant.map(option => <p key={option.name} dir="auto">{option.name} · {option.label}</p>)}
+          </section>
+        ))}
+      </div>}
+      {error && <p className="mt-2 text-bad" role="alert">{unavailable}</p>}
+      {quote?.id && quote.expiresAt && <p className="mt-2 text-mute"><time dateTime={quote.expiresAt}>{expires} · {date(quote.expiresAt)}</time></p>}
+      <label className="check mt-4 min-h-12 rounded-lg border border-brand/20 bg-white p-3 text-sm"><input type="checkbox" disabled={!quote?.id || busy} checked={agree} onChange={e => setAgree(e.target.checked)} />
+        <span><Rich text={t('pu.agree', { amount: formatUSD(quote?.current.amountCents ?? p.itemPriceCents) })} /></span></label>
       <div className="mt-4">
-        <PayPalCheckout clientId={p.clientId} disabled={!agree} label="checkout"
-          body={() => (agree ? { kind: 'purchase', slug: p.slug, confirm: true, approvedCents: p.itemPriceCents } : null)}
+        <PayPalCheckout clientId={p.clientId} disabled={!agree || !quote?.id} label="checkout"
+          body={() => (agree && quote?.id ? { kind: 'purchase', slug: p.slug, quoteId: quote.id, confirm: true, approvedCents: quote.current.amountCents } : null)}
           onResult={r => { setDone(r); router.refresh(); }} />
       </div>
     </div>

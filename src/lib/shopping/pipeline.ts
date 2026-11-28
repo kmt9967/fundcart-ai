@@ -401,7 +401,7 @@ export async function runTurn(opts: { raw: string; prev: SessionState | null; br
   // Resolve references against the prior display and keep those offers available even if the new search drops them.
   const requestedIds = [...new Set(intent.references.map(n => prev?.lastProductIds[n - 1]).filter((id): id is string => id !== undefined))];
   const missing = requestedIds.filter(id => !ranked.all.some(p => p.externalId === id));
-  const referenced = (await Promise.all(missing.map(fetchLiveProduct))).flatMap(offer =>
+  const referenced = (await Promise.all(missing.map(id => fetchLiveProduct(id)))).flatMap(offer =>
     offer.state === 'ok' ? evaluateListings([offer.product]) : []);
   if (listingFlags.size) emit({ agent: 'Safety', step: 'Excluded listings containing instruction-like text', detail: { count: listingFlags.size } });
   const visibleProducts = [...ranked.all, ...referenced];

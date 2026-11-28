@@ -2,6 +2,7 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { env } from './env';
 import { db } from './db';
+import { campaignTerms, completeVariant, type VariantSelection } from './commerce-quote';
 import { toCents } from './money';
 
 export type Product = {
@@ -16,6 +17,8 @@ export type Product = {
   availability: string | null;
   merchantDomain: string | null;
   offerUrl: string | null;
+  offerId?: string | null;
+  variantSelection?: VariantSelection | null;
   imageUrl: string | null;
   imageAlt: string | null;
   keyFeatures: string[];
@@ -80,6 +83,8 @@ export function normalize(p: any, fetchedAt: string): Product | null {
     availability: cleanText(best?.availability, 20) || null,
     merchantDomain: cleanText(best?.domain, 80) || null,
     offerUrl,
+    offerId: typeof best?.id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(best.id) ? best.id : null,
+    variantSelection: completeVariant(p.variants),
     imageUrl,
     imageAlt: cleanText(img?.alt_text, 160) || null,
     keyFeatures: (Array.isArray(p.key_features) ? p.key_features : []).slice(0, 6).map((f: unknown) => cleanText(f, 120)).filter(Boolean),
@@ -162,7 +167,7 @@ export async function saveSnapshot(p: Product): Promise<string> {
     price_cents: p.priceCents, currency: p.currency, availability: p.availability,
     merchant_domain: p.merchantDomain, offer_url: p.offerUrl, image_url: p.imageUrl,
     key_features: p.keyFeatures, rating: p.rating, rating_count: p.ratingCount,
-    raw: { description: p.description, imageAlt: p.imageAlt, compareAtCents: p.compareAtCents },
+    raw: { description: p.description, imageAlt: p.imageAlt, compareAtCents: p.compareAtCents, campaignTerms: campaignTerms(p) },
     fetched_at: p.fetchedAt,
   }).select('id').single();
   if (ins.error) throw new Error(`saveSnapshot: ${ins.error.message}`);
@@ -186,9 +191,11 @@ export async function findRecentProduct(externalId: string): Promise<Product | n
  * Live re-check of one product (free product-detail endpoint), used before a campaign purchase so a
  * stale snapshot price is never charged silently. 'gone' = no merchant offer in the requested market.
  */
-export async function fetchLiveProduct(externalId: string): Promise<{ state: 'ok'; product: Product } | { state: 'gone' } | { state: 'unavailable' }> {
+export async function fetchLiveProduct(externalId: string, selection: VariantSelection = []): Promise<{ state: 'ok'; product: Product } | { state: 'gone' } | { state: 'unavailable' }> {
   try {
-    const res = await fetch(`https://api.trychannel3.com/v1/products/${encodeURIComponent(externalId)}?country=US&currency=USD`, {
+    const params = new URLSearchParams({ country: 'US', currency: 'USD' });
+    for (const option of selection) params.set(`option_${option.name}`, option.label);
+    const res = await fetch(`https://api.trychannel3.com/v1/products/${encodeURIComponent(externalId)}?${params}`, {
       headers: { 'x-api-key': env.channel3Key }, signal: AbortSignal.timeout(12000), cache: 'no-store',
     });
     if (res.status === 404) return { state: 'gone' };

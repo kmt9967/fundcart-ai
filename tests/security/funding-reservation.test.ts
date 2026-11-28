@@ -133,3 +133,28 @@ it('keeps preferences private and rejects unsupported currency and budgets', asy
   await expect(run('update shopping_preferences set budget_amount = -1 where owner_id = $1', [profile])).rejects.toThrow('check constraint');
   expect((await run("select has_table_privilege('authenticated','public.shopping_preferences','SELECT') as allowed"))[0]).toEqual({ allowed: false });
 });
+
+
+it('binds campaign quote acceptance to the funded owner, current snapshot, and expiration', async () => {
+  const [order] = await fixture(1, 500);
+  const { campaign_id, user_id } = (await run('select campaign_id,user_id from payment_orders where id=$1',[order]))[0];
+  const snapshot = randomUUID();
+  await run("insert into product_snapshots(id,external_id,title) values($1,'fixture-product','Fixture')", [snapshot]);
+  await run('update campaigns set product_snapshot_id=$1 where id=$2', [snapshot,campaign_id]);
+  await reserve(order);
+  await reconcile(order, randomUUID(), 'COMPLETED');
+  const insert = async (expired: boolean) => {
+    const id = randomUUID();
+    await run(`insert into campaign_purchase_quotes(id,campaign_id,owner_id,original_snapshot_id,original_terms,current_terms,expires_at)
+      values($1,$2,$3,$4,'{}','{}',now()+$5::interval)`, [id,campaign_id,user_id,snapshot,expired ? '-1 minute' : '10 minutes']);
+    return id;
+  };
+  const accept = async (quote: string, user: string) => (await run('select accept_campaign_quote($1,$2) as accepted', [quote,user]))[0];
+  expect(await accept(await insert(true), user_id)).toEqual({ accepted: false });
+  const first = await insert(false);
+  expect(await accept(first, randomUUID())).toEqual({ accepted: false });
+  expect(await accept(first, user_id)).toEqual({ accepted: true });
+  expect(await accept(first, user_id)).toEqual({ accepted: true });
+  expect(await accept(await insert(false), user_id)).toEqual({ accepted: false });
+  expect((await run("select has_table_privilege('service_role','public.campaign_quote_acceptances','UPDATE') as allowed"))[0]).toEqual({ allowed: false });
+});

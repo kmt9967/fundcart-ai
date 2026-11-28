@@ -45,11 +45,19 @@ export async function captureAndRecord(paypalOrderId: string, caller: { source: 
     pp = await getOrder(paypalOrderId);
     if (pp.status === 'APPROVED' && !extractCapture(pp) && !(caller.source === 'webhook' && caller.reconcileOnly)) {
       if (order.kind === 'purchase') {
-        const approval = await db().from('purchase_approvals').select('id,campaign_id').eq('payment_order_id', order.id)
+        const approval = await db().from('purchase_approvals').select('id,campaign_id,campaign_quote_id').eq('payment_order_id', order.id)
           .eq('user_id', order.user_id).eq('amount_cents', order.amount_cents).maybeSingle();
         if (approval.error) throw new Error('Purchase approval lookup failed.');
         if (!approval.data || approval.data.campaign_id !== order.campaign_id) {
           return { state: 'approval_required', message: 'A recorded approval is required for this purchase.' };
+        }
+        if (order.campaign_id) {
+          if (!approval.data.campaign_quote_id) return { state: 'approval_required', message: 'A current campaign quote is required.' };
+          const quote = await db().from('campaign_purchase_quotes').select('id').eq('id', approval.data.campaign_quote_id)
+            .eq('campaign_id', order.campaign_id).eq('owner_id', order.user_id)
+            .gt('expires_at', new Date().toISOString()).maybeSingle();
+          if (quote.error) throw new Error('Campaign quote lookup failed.');
+          if (!quote.data) return { state: 'approval_required', message: 'The campaign quote expired.' };
         }
       }
       if (order.campaign_id) {
