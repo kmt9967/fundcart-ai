@@ -199,7 +199,7 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
   await expect(page.getByRole('heading', { name: 'Approve your purchase' })).toBeVisible();
   await expect(page.getByRole('checkbox', { name: /approve a separate/i })).toBeDisabled();
   await page.route('**/api/campaigns/workspace-fixture/quote', route => {
-    const original = { title: 'Fixture laptop', amountCents: 50000, merchantDomain: 'original.example', variant: [{ name: 'Capacity', label: '1 TB' }] };
+    const original = { title: 'Vivobook 15 Laptop', amountCents: 50000, merchantDomain: 'original.example', variant: [{ name: 'Capacity', label: '1 TB' }] };
     return route.fulfill({ json: { id: '10000000-0000-4000-8000-000000000021', expiresAt: '2026-12-31T00:00:00Z', original,
       current: { ...original, amountCents: 49000, merchantDomain: 'new.example' } } });
   });
