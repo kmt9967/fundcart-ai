@@ -1,5 +1,21 @@
 import 'server-only';
 
+const SEARCH_VARIABLES = ['CHANNEL3_API_KEY', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'SESSION_SECRET'] as const;
+
+export function invalidSearchConfiguration() {
+  return SEARCH_VARIABLES.filter(name => {
+    const value = process.env[name]?.trim();
+    if (!value) return true;
+    if (name !== 'SUPABASE_URL') return false;
+    try {
+      const url = new URL(value);
+      return !['https:', 'http:'].includes(url.protocol) || !!(url.username || url.password);
+    } catch {
+      return true;
+    }
+  });
+}
+
 function req(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`Missing required environment variable ${name}`);

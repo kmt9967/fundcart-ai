@@ -151,7 +151,7 @@ Built for the PayPal AI Hackathon 2026 by **Talal Khawaja**, **Aqeela Urooj** an
 
 ## Run locally
 
-Requirements: Node.js 20+, a PayPal Developer account (Sandbox), a Channel3 API key and a Supabase project. A Gemini key is optional. Full setup: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+Local product search needs Node.js 20+, an authorized development Channel3 key, and a development Supabase project. PayPal Sandbox credentials are only needed for checkout. Gemini is optional. Full setup is in [the deployment guide](docs/DEPLOYMENT.md).
 
 ```bash
 git clone https://github.com/kmt9967/fundcart-ai && cd fundcart-ai
@@ -160,6 +160,10 @@ cp .env.example .env.local      # fill in the values
 npm run db:migrate              # applies db/migrations/*.sql
 npm run dev                     # http://localhost:3000
 ```
+
+For product search, set `CHANNEL3_API_KEY`, `SUPABASE_URL`, `SUPABASE_SECRET_KEY` and a random `SESSION_SECRET` in the repository root's `.env.local`. Use the same development Supabase project for the public URL and publishable key if testing account sign-in. Set `GEMINI_API_KEY_DEV` to enable model assistance. Restart the dev server after changing the file.
+
+Open [the local assistant](http://localhost:3000/assistant) and try “Samsung Galaxy S25”, “Gaming laptop under $1,000”, “Wireless headphones”, or “iPhone 16”. It reports missing setup, catalog failures, and empty results separately. The development terminal logs the failed stage and a safe error code. If the database reports missing tables, apply the migrations to the development project only.
 
 Checks:
 

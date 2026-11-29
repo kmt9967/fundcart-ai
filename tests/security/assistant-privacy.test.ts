@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 
 const doubles = vi.hoisted(() => ({ db: vi.fn(), turn: vi.fn() }));
+vi.mock('server-only', () => ({}));
+vi.mock('@/lib/env', () => ({ invalidSearchConfiguration: () => [] }));
 vi.mock('@/lib/db', () => ({ db: doubles.db }));
 vi.mock('@/lib/shopping/pipeline', () => ({ runTurn: doubles.turn, blockedTurn: vi.fn() }));
 vi.mock('@/lib/identity', () => ({ ensureUser: async () => 'fixture-user' }));

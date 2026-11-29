@@ -33,11 +33,12 @@ export async function currentUserId(): Promise<string | null> {
 }
 
 /** Get or create the guest id. Only callable from Route Handlers / Server Actions (sets a cookie). */
-export async function ensureUser(displayName?: string): Promise<string> {
+export async function ensureUser(displayName?: string, options?: { requireProfile?: boolean }): Promise<string> {
   const existing = await currentUserId();
   if (existing) return existing;
   const id = crypto.randomUUID();
-  await db().from('profiles').upsert({ id, display_name: (displayName || 'Guest').slice(0, 60) });
+  const profile = await db().from('profiles').upsert({ id, display_name: (displayName || 'Guest').slice(0, 60) });
+  if (options?.requireProfile && profile.error) throw profile.error;
   const jar = await cookies();
   jar.set(COOKIE, `${id}.${sign(id)}`, { httpOnly: true, sameSite: 'lax', secure: process.env.NODE_ENV === 'production', path: '/', maxAge: 60 * 60 * 24 * 90 });
   return id;

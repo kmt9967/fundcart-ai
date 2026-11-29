@@ -143,6 +143,7 @@ const core = {
   'assistant.unknownBrand': 'نامعلوم برانڈ',
   'assistant.noImage': 'تصویر نہیں',
   'assistant.searchFailed': 'تلاش ناکام ہو گئی۔',
+  'assistant.catalogEmpty': 'کیٹلاگ میں اس تلاش کے لیے کوئی پروڈکٹ نہیں ملی۔ وسیع الفاظ آزمائیں یا فلٹر تبدیل کریں۔',
   'assistant.somethingWrong': 'کچھ غلط ہو گیا۔',
   'assistant.piiRemoved': 'ہم نے آپ کے پیغام سے کارڈ نمبر ہٹا دیا۔ یہاں کبھی کارڈ کی تفصیل نہ دیں: ادائیگی صرف PayPal کے اندر ہوتی ہے۔',
   'assistant.turn': 'مرحلہ {n}',

@@ -143,6 +143,7 @@ const core = {
   'assistant.unknownBrand': 'Marque inconnue',
   'assistant.noImage': 'Pas d’image',
   'assistant.searchFailed': 'La recherche a échoué.',
+  'assistant.catalogEmpty': 'Le catalogue ne contient aucun résultat pour cette recherche. Essayez des termes plus larges ou ajustez les filtres.',
   'assistant.somethingWrong': 'Une erreur s’est produite.',
   'assistant.piiRemoved': 'Nous avons supprimé un numéro de carte de votre message. Ne partagez jamais vos données bancaires ici : les paiements se font uniquement dans PayPal.',
   'assistant.turn': 'Tour {n}',

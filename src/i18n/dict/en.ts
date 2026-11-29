@@ -142,6 +142,7 @@ const core = {
   'assistant.unknownBrand': 'Unknown brand',
   'assistant.noImage': 'No image',
   'assistant.searchFailed': 'Search failed.',
+  'assistant.catalogEmpty': 'The catalog returned no products for this search. Try broader terms or adjust your filters.',
   'assistant.somethingWrong': 'Something went wrong.',
   'assistant.piiRemoved': 'We removed a card number from your message. Never share card details here: payments only happen inside PayPal.',
   'assistant.turn': 'Turn {n}',

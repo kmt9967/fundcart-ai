@@ -4,6 +4,7 @@ import { env } from './env';
 import { db } from './db';
 import { campaignTerms, catalogIdentity, completeVariant, type VariantSelection } from './commerce-quote';
 import { toCents } from './money';
+import { CatalogSearchError, searchDiagnostic } from './search-diagnostics';
 
 export type Product = {
   snapshotId?: string;
@@ -48,6 +49,15 @@ export type SearchParams = {
 };
 
 const CACHE_TTL_MS = 15 * 60 * 1000; // Limit stale catalog prices in shopping results
+const CACHE_TIMEOUT_MS = 3000;
+
+function catalogResponse(payload: unknown, fetchedAt: string) {
+  const raw = (payload as { products?: unknown } | null)?.products;
+  if (!Array.isArray(raw)) return null;
+  const products = raw.map(item => normalize(item, fetchedAt))
+    .filter((item): item is Product => !!item?.externalId && !!item.title);
+  return raw.length && !products.length ? null : { raw, products };
+}
 
 /** Strip control characters / markup and clamp length: product text is untrusted third-party data. */
 export function cleanText(s: unknown, max = 400): string {
@@ -122,42 +132,58 @@ export async function searchProducts(params: SearchParams): Promise<{ products: 
   if (params.excludeCategories?.length) filters.exclude_category_ids = params.excludeCategories.slice(0, 10);
   if (params.maxPriceCents || params.minPriceCents) {
     filters.price = {
-      min_price: params.minPriceCents ? params.minPriceCents / 100 : null,
-      max_price: params.maxPriceCents ? params.maxPriceCents / 100 : null,
+      ...(params.minPriceCents ? { min_price: params.minPriceCents / 100 } : {}),
+      ...(params.maxPriceCents ? { max_price: params.maxPriceCents / 100 } : {}),
     };
   }
   const body = { query, limit, filters, config: { mode: 'default', country: 'US', currency: 'USD' } };
   const cacheKey = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
 
-  const cached = params.skipCache ? null : await db().from('search_cache').select('response, created_at').eq('cache_key', cacheKey).maybeSingle();
-  if (cached?.data && Date.now() - new Date(cached.data.created_at).getTime() < CACHE_TTL_MS) {
-    const fetchedAt = cached.data.created_at as string;
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const products = ((cached.data.response as any).products || []).map((p: any) => normalize(p, fetchedAt)).filter(Boolean) as Product[];
-    return { products, cached: true, fetchedAt };
+  if (!params.skipCache) {
+    try {
+      const cached = await db().from('search_cache').select('response, created_at').eq('cache_key', cacheKey)
+        .abortSignal(AbortSignal.timeout(CACHE_TIMEOUT_MS)).maybeSingle();
+      if (cached.error) searchDiagnostic('cache read', 'cache_unavailable');
+      if (cached.data && Date.now() - Date.parse(cached.data.created_at) < CACHE_TTL_MS) {
+        const parsed = catalogResponse(cached.data.response, cached.data.created_at);
+        if (parsed) return { products: parsed.products, cached: true, fetchedAt: cached.data.created_at };
+        searchDiagnostic('cache read', 'cache_invalid');
+      }
+    } catch {
+      searchDiagnostic('cache read', 'cache_unavailable');
+    }
   }
 
+  const key = env.channel3Key;
   const res = await fetch('https://api.trychannel3.com/v1/search', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-api-key': env.channel3Key },
+    headers: { 'Content-Type': 'application/json', 'x-api-key': key },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(20000),
     cache: 'no-store',
-  });
+  }).catch(() => { throw new CatalogSearchError('catalog_unavailable'); });
   if (res.status === 422 && (params.categories?.length || params.excludeCategories?.length)) {
     // An unknown category slug is rejected with 422: retry once without category filters.
     return searchProducts({ ...params, categories: undefined, excludeCategories: undefined });
   }
-  if (res.status === 402) throw new Error('Product search credits are exhausted.');
-  if (res.status === 429) throw new Error('Product search is rate limited. Please retry in a few seconds.');
-  if (!res.ok) throw new Error(`Product search failed (${res.status}).`);
-  const json = await res.json();
-  if (!Array.isArray(json?.products)) throw new Error('Product search returned an invalid catalog response.');
+  if (res.status === 401 || res.status === 403) throw new CatalogSearchError('catalog_auth', res.status);
+  if (res.status === 402) throw new CatalogSearchError('catalog_credits', res.status);
+  if (res.status === 429) throw new CatalogSearchError('catalog_limit', res.status);
+  if (res.status === 400 || res.status === 422) throw new CatalogSearchError('catalog_request', res.status);
+  if (!res.ok) throw new CatalogSearchError('catalog_unavailable', res.status);
   const fetchedAt = new Date().toISOString();
-  if (!params.skipCache) await db().from('search_cache').upsert({ cache_key: cacheKey, response: { products: json.products ?? [] }, created_at: fetchedAt });
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const products = (json.products || []).map((p: any) => normalize(p, fetchedAt)).filter(Boolean) as Product[];
-  return { products, cached: false, fetchedAt };
+  const parsed = catalogResponse(await res.json().catch(() => null), fetchedAt);
+  if (!parsed) throw new CatalogSearchError('catalog_invalid', res.status);
+  if (!params.skipCache) {
+    try {
+      const written = await db().from('search_cache').upsert({ cache_key: cacheKey, response: { products: parsed.raw }, created_at: fetchedAt })
+        .abortSignal(AbortSignal.timeout(CACHE_TIMEOUT_MS));
+      if (written.error) searchDiagnostic('cache write', 'cache_unavailable');
+    } catch {
+      searchDiagnostic('cache write', 'cache_unavailable');
+    }
+  }
+  return { products: parsed.products, cached: false, fetchedAt };
 }
 
 /** Persist a product snapshot (exact data we showed the user) and return its id. */
@@ -176,11 +202,18 @@ export async function saveSnapshot(p: Product): Promise<string> {
 
 /** Look up a cached product by Channel3 id among recent searches (avoids trusting client-supplied prices). */
 export async function findRecentProduct(externalId: string): Promise<Product | null> {
-  const rows = await db().from('search_cache').select('response, created_at').order('created_at', { ascending: false }).limit(200);
-  for (const r of rows.data || []) {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const hit = ((r.response as any).products || []).find((p: any) => p?.id === externalId);
-    if (hit) return normalize(hit, r.created_at as string);
+  try {
+    const rows = await db().from('search_cache').select('response, created_at').order('created_at', { ascending: false }).limit(200)
+      .abortSignal(AbortSignal.timeout(CACHE_TIMEOUT_MS));
+    if (rows.error) searchDiagnostic('detail cache read', 'cache_unavailable');
+    for (const r of rows.data || []) {
+      const raw = (r.response as { products?: unknown } | null)?.products;
+      if (!Array.isArray(raw)) continue;
+      const product = normalize(raw.find(p => p?.id === externalId), r.created_at as string);
+      if (product) return product;
+    }
+  } catch {
+    searchDiagnostic('detail cache read', 'cache_unavailable');
   }
   // Fall back to a current product lookup.
   const live = await fetchLiveProduct(externalId);

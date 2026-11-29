@@ -67,8 +67,13 @@ export function Assistant({ initialQuery, resumeId, initialComparison = [], canS
     if (!refine) { setResult(null); setHistory([text]); setCompare([]); } else setHistory(h => [...h, text]);
     try {
       const res = await fetch('/api/assistant', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: text, brief, ownFunds: own || null, conversationId, locale, previousMode: refine ? mode : undefined, mode: refine && mode !== result?.mode ? mode : null }) });
-      if (!res.ok || !res.body) { const j = await res.json().catch(() => ({})); throw new Error(j.error || t('assistant.searchFailed')); }
+      if (!res.ok || !res.body) {
+        const j = await res.json().catch(() => null);
+        setError(typeof j?.error === 'string' ? j.error : t('assistant.searchFailed'));
+        return;
+      }
       const reader = res.body.getReader(); const dec = new TextDecoder(); let buf = '';
+      let outcome: 'result' | 'error' | null = null;
       for (;;) {
         const { done, value } = await reader.read(); if (done) break;
         buf += dec.decode(value, { stream: true });
@@ -78,15 +83,20 @@ export function Assistant({ initialQuery, resumeId, initialComparison = [], canS
           const msg = JSON.parse(line);
           if (msg.type === 'event') setEvents(e => [...e, msg.event]);
           else if (msg.type === 'result') {
+            outcome = 'result';
             const r = msg.result as Result;
             // A blocked/support reply keeps the previous results on screen and the conversation alive.
             if ((r.kind === 'blocked' || r.kind === 'support') && refine && result) setResult({ ...result, message: r.message, links: r.links, safety: r.safety, sessionId: r.sessionId ?? result.sessionId });
             else { setResult(r); if (r.kind === 'results') { setMode(r.mode); if (r.compareIds.length >= 2) setCompare(r.compareIds.slice(0, 4)); else if (resume) setCompare(initialComparison.filter(id => r.products.some(p => p.externalId === id))); } }
-          } else if (msg.type === 'error') setError(msg.error);
+          } else if (msg.type === 'error') {
+            outcome = 'error';
+            setError(typeof msg.error === 'string' ? msg.error : t('assistant.searchFailed'));
+          }
         }
       }
-      if (refine) setRefineText('');
-    } catch (e) { setError(e instanceof Error ? e.message : t('assistant.somethingWrong')); }
+      if (!outcome) setError(t('assistant.searchFailed'));
+      if (outcome === 'result' && refine) setRefineText('');
+    } catch { setError(t('assistant.searchFailed')); }
     finally { setLoading(false); }
   }
 

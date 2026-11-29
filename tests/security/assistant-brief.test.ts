@@ -1,5 +1,7 @@
 import { expect, it, vi } from 'vitest';
 const doubles = vi.hoisted(() => ({ from: vi.fn(), turn: vi.fn() }));
+vi.mock('server-only', () => ({}));
+vi.mock('@/lib/env', () => ({ invalidSearchConfiguration: () => [] }));
 vi.mock('@/lib/db', () => ({ db: () => ({ from: doubles.from }) }));
 vi.mock('@/lib/identity', () => ({ ensureUser: async () => 'visitor' }));
 vi.mock('@/lib/ratelimit', () => ({ clientKey: () => 'fixture', bucketId: () => 'opaque', sharedRateLimit: async () => ({ ok: true, shared: true }) }));

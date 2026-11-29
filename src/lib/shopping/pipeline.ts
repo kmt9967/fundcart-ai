@@ -313,9 +313,10 @@ export async function runTurn(opts: { raw: string; prev: SessionState | null; br
   const plan = queries.slice(0, 2).map(q => ({ query: q, maxPriceCents: cap, categories, includeUsed: state.usedOk === true, limit: 30, skipCache }));
   emit({ agent: 'Research Agent', step: `Searching the live catalog (Channel3) with ${plan.length} targeted ${plan.length === 1 ? 'query' : 'queries'}`, detail: { queries: plan.map(p => p.query), categories: categories || 'any', maxPrice: cap ? formatUSD(cap) : null } });
   const results = await Promise.allSettled(plan.map(p => searchProducts(p)));
+  const failure = results.find(result => result.status === 'rejected');
   let products: Product[] = []; let fetchedAt = new Date().toISOString(); let cached = true; let calls = plan.length;
   for (const r of results) if (r.status === 'fulfilled') { products.push(...r.value.products); fetchedAt = r.value.fetchedAt; cached = cached && r.value.cached; }
-  if (!products.length && results.every(r => r.status === 'rejected')) throw new Error((results[0] as PromiseRejectedResult).reason?.message || 'Product search failed.');
+  if (failure && results.every(r => r.status === 'rejected')) throw failure.reason;
 
   const ctx: EvalContext = {
     fitVerificationReason: state.requiresFitVerification ? t(locale, 'match.fit_unconfirmed') : undefined,
@@ -341,8 +342,11 @@ export async function runTurn(opts: { raw: string; prev: SessionState | null; br
       const wider = await searchProducts({ query: queries[0], categories, includeUsed: state.usedOk !== false, limit: 30, skipCache });
       calls++; products = [...products, ...wider.products];
       ranked = rankEvaluated(evaluateListings(products), ctx);
-    } catch { /* keep what we have */ }
+    } catch (error) {
+      if (!products.length) throw failure?.reason ?? error;
+    }
   }
+  if (failure && !products.length) throw failure.reason;
   emit({ agent: 'Verification Agent', step: `Checked ${ranked.all.length} listings against ${requirements.filter(r => r.level === 'minimum').length} minimum requirements: ${ranked.suitable.length} suitable, ${ranked.needsVerification.length} need verification, ${ranked.unsuitable.length} rejected`,
     detail: { rejectedFor: rejectionSummary(ranked, null).map(r => `${r.count}× ${r.label}`) } });
 
@@ -413,7 +417,7 @@ export async function runTurn(opts: { raw: string; prev: SessionState | null; br
   const client: ClientProduct[] = visibleProducts.filter(p => keep.has(p.externalId)).map(p => { const { description: _d, ...rest } = p; void _d; return { ...rest, rank: order.indexOf(p.externalId) }; });
 
   return {
-    kind: 'results', message: null, links: [], state,
+    kind: 'results', message: products.length ? null : t(locale, 'assistant.catalogEmpty'), links: [], state,
     profile: profile ? { id: profile.id, label: t(locale, `profile.${profileKey}` as never) || profile.label, sources: profile.sources, variantNote: profile.variant ? t(locale, `variant.${profileKey}` as never) || profile.variant.note : null, workflow: profile.id.startsWith('android_studio') ? state.androidWorkflow ?? null : undefined } : null,
     requirements: dedupeReqs(requirements).map(r => ({ field: r.field, level: r.level, origin: r.origin, why: r.why, source: r.source, label: r.field, required: fmtRequired(r) })),
     products: client,

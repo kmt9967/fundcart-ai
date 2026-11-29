@@ -11,6 +11,8 @@ import { recordSecurityEvent } from '@/lib/security-events';
 import { toCents } from '@/lib/money';
 import { isLocale, DEFAULT_LOCALE, t, type Locale } from '@/i18n';
 import { getLocale } from '@/i18n/server';
+import { invalidSearchConfiguration } from '@/lib/env';
+import { CatalogSearchError, databaseFailure, searchDiagnostic, searchFailureMessage } from '@/lib/search-diagnostics';
 
 export const runtime = 'nodejs';
 export const maxDuration = 60;
@@ -38,13 +40,28 @@ export async function POST(req: Request) {
   const ip = clientKey(req);
   const parsed = Body.safeParse(await req.json().catch(() => null));
   const locale: Locale = parsed.success && isLocale(parsed.data.locale) ? parsed.data.locale : await getLocale().catch(() => DEFAULT_LOCALE);
+  const invalid = invalidSearchConfiguration();
+  if (invalid.length) {
+    const code = 'search_configuration';
+    if (process.env.NODE_ENV === 'development') console.warn('[FundCart search]', { code, variables: invalid });
+    const details = process.env.NODE_ENV === 'development' ? ` Check .env.local and restart the dev server. Missing or invalid: ${invalid.join(', ')}.` : '';
+    return Response.json({ code, error: searchFailureMessage(locale, code) + details }, { status: 503 });
+  }
+  const databaseUnavailable = (stage: string, cause: unknown) => {
+    const code = databaseFailure(cause);
+    searchDiagnostic(stage, code);
+    return Response.json({ code, error: searchFailureMessage(locale, code) }, { status: 503 });
+  };
   const rl = await sharedRateLimit([['assistant_ip_min', ip, 12, 60], ['assistant_ip_hour', ip, 120, 3600]]);
+  if (!rl.shared) searchDiagnostic('shared search limits; using local counter', 'database_unavailable');
   if (!rl.ok) {
     void recordSecurityEvent('rate_limited', 'info', bucketId('ip', ip), { route: 'assistant', rule: rl.rule });
     return Response.json({ error: `Too many searches. Try again in ${rl.retryAfterSec}s.` }, { status: 429, headers: { 'Retry-After': String(rl.retryAfterSec) } });
   }
   if (!parsed.success) return Response.json({ error: 'Please describe what you need (2–600 characters).' }, { status: 400 });
-  const userId = await ensureUser();
+  let userId: string;
+  try { userId = await ensureUser(undefined, { requireProfile: true }); }
+  catch (error) { return databaseUnavailable('guest profile', error); }
   const policy = policyFor(requestCountry(req));
   const budget = await sharedRateLimit([['ai_user_day', userId, AI_TURNS_PER_VISITOR_PER_DAY, 86400], ['ai_global_day', 'all', AI_TURNS_GLOBAL_PER_DAY, 86400]]);
   if (!budget.ok) void recordSecurityEvent('ai_budget_exhausted', budget.rule === 'ai_global_day' ? 'warn' : 'info', budget.rule === 'ai_global_day' ? 'global' : bucketId('user', userId), {});
@@ -61,6 +78,7 @@ export async function POST(req: Request) {
   let prev: SessionState | null = null;
   if (!privateTurn && parsed.data.conversationId) {
     const row = await db().from('ai_sessions').select('intent, user_id, prompt, safety').eq('id', parsed.data.conversationId).maybeSingle();
+    if (row.error) return databaseUnavailable('conversation read', row.error);
     const st = row.data?.intent as SessionState | undefined;
     if (row.data && row.data.user_id === userId && row.data.prompt !== '[sensitive purchase: not stored]' && !row.data.safety?.notices?.includes('sensitive_purchase') && st && st.version === INTENT_VERSION) {
       const lastOrder = parsed.data.previousMode && st.lastOrders?.[parsed.data.previousMode];
@@ -77,6 +95,7 @@ export async function POST(req: Request) {
     user_id: userId, prompt: safety.redacted, result: { kind: 'pending', parent }, safety: { flags: safety.flags, notices: safety.notices, piiRedacted: safety.piiRedacted },
     policy_version: POLICY_VERSION,
   }).select('id').single();
+  if (session?.error) return databaseUnavailable('conversation create', session.error);
   if (safety.block) void recordSecurityEvent(safety.flags.some(f => ['injection', 'fake_authority', 'fake_verification'].includes(f)) ? 'injection_flag' : 'safety_block', 'info', bucketId('user', userId), { flags: safety.flags });
   const sessionId = session?.data?.id as string | undefined;
   const encoder = new TextEncoder();
@@ -113,8 +132,13 @@ export async function POST(req: Request) {
           model: result.aiUsed ? 'gemini' : 'rules',
         }).eq('id', sessionId).eq('result->>kind', 'pending');
         send({ type: 'result', result: { ...result, sessionId } });
-      } catch {
-        send({ type: 'error', error: t(locale, 'assistant.somethingWrong') });
+      } catch (error) {
+        if (error instanceof CatalogSearchError) {
+          searchDiagnostic('provider search', error.code, error.status);
+          send({ type: 'error', code: error.code, error: searchFailureMessage(locale, error.code) });
+        } else {
+          send({ type: 'error', error: t(locale, 'assistant.somethingWrong') });
+        }
       } finally {
         controller.close();
       }
