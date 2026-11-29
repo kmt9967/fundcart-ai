@@ -18,7 +18,7 @@ export async function GET(req: Request) {
     captureAndRecord(orderId, { source: 'webhook', reconcileOnly: true })));
   const failed = outcomes.filter(result => result.status === 'rejected' || result.value.state === 'failed').length;
   const since = new Date(Date.now() - 86400_000).toISOString();
-  const [aged, review, unresolved, mismatches, webhookFailures, staff] = await Promise.all([
+  const [aged, review, unresolved, mismatches, webhookFailures, staff, unidentified] = await Promise.all([
     db().from('contribution_reservations').select('payment_order_id', { count: 'exact', head: true })
       .eq('state', 'held').lt('expires_at', new Date().toISOString()),
     db().from('payment_orders').select('id', { count: 'exact', head: true }).eq('status', 'REVIEW_REQUIRED'),
@@ -28,11 +28,14 @@ export async function GET(req: Request) {
     db().from('payment_events').select('id', { count: 'exact', head: true }).eq('event_type', 'capture.mismatch').gte('created_at', since),
     db().from('security_events').select('id', { count: 'exact', head: true }).eq('kind', 'paypal_webhook_processing_failed').gte('created_at', since),
     db().from('payment_events').select('id', { count: 'exact', head: true }).in('event_type', ['staff_payment_review.approved', 'staff_payment_review.rejected']).gte('created_at', since),
+    db().from('campaign_order_creations').select('quote_id', { count: 'exact', head: true })
+      .is('paypal_order_id', null).lt('started_at', new Date(Date.now() - 60_000).toISOString()),
   ]);
-  const monitoringFailed = claimFailed || [r, aged, review, unresolved, mismatches, webhookFailures, staff].some(result => !!result.error);
+  const unresolvedCount = (unresolved.count ?? 0) + (unidentified.count ?? 0);
+  const monitoringFailed = claimFailed || [r, aged, review, unresolved, mismatches, webhookFailures, staff, unidentified].some(result => !!result.error);
   const queued = await Promise.allSettled([
     queueFinancialAlert('aged_holds', 'warning', aged.count ?? 0),
-    queueFinancialAlert('unresolved_payments', 'warning', unresolved.count ?? 0),
+    queueFinancialAlert('unresolved_payments', 'warning', unresolvedCount),
     queueFinancialAlert('reconciliation_failure', 'critical', failed + Number(monitoringFailed)),
     queueFinancialAlert('capture_discrepancy', 'critical', Math.max(review.count ?? 0, mismatches.count ?? 0)),
     queueFinancialAlert('webhook_failures', 'critical', (webhookFailures.count ?? 0) >= 3 ? webhookFailures.count! : 0),
@@ -40,12 +43,16 @@ export async function GET(req: Request) {
   ]);
   let alertingFailed = queued.some(result => result.status === 'rejected');
   try { await deliverFinancialAlerts(); } catch { alertingFailed = true; }
-  if (failed || monitoringFailed || alertingFailed || aged.count || review.count || unresolved.count) {
+  if (failed || monitoringFailed || alertingFailed || aged.count || review.count || unresolvedCount) {
     await recordSecurityEvent('financial_reconciliation_alert', 'alert', 'reconciliation', {
-      failed, monitoringFailed, alertingFailed, aged: aged.count, reviews: review.count, unresolved: unresolved.count,
+      failed, monitoringFailed, alertingFailed, aged: aged.count, reviews: review.count, unresolved: unresolvedCount,
     });
   }
-  const ok = failed === 0 && !monitoringFailed && !alertingFailed;
+  const passed = failed === 0 && !monitoringFailed && !alertingFailed;
+  const heartbeat = passed ? await db().from('security_events').insert({
+    kind: 'financial_reconciliation_heartbeat', severity: 'info', subject: 'reconciliation',
+  }) : null;
+  const ok = passed && !heartbeat?.error;
   return Response.json({ ok, campaigns: r.count ?? 0,
     checked: outcomes.length, failed, aged: aged.count, reviews: review.count }, { status: ok ? 200 : 503 });
 }

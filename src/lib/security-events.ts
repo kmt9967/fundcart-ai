@@ -9,6 +9,7 @@ export type SecurityKind =
   | 'price_changed' | 'auth_failed' | 'ai_budget_exhausted' | 'cross_border_block'
   | 'staff_mfa_enrollment_started' | 'staff_mfa_verified' | 'staff_mfa_failed'
   | 'paypal_webhook_processing_failed'
+  | 'financial_reconciliation_heartbeat'
   | 'financial_reconciliation_alert' | 'fraud_intent' | 'publish_clarification' | 'update_blocked' | 'demo_session';
 
 export async function recordSecurityEvent(kind: SecurityKind, severity: 'info' | 'warn' | 'alert', subject: string | null, detail: Record<string, unknown> = {}): Promise<void> {
