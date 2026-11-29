@@ -209,6 +209,25 @@ test('Phase 2 owner status and staff review enforce separate roles', async ({ pa
   await expect(page.getByRole('checkbox', { name: /approve a separate/i })).toBeEnabled();
   await captureWidths(page, testInfo, 'purchase-approval', '[data-testid="purchase-panel"]');
 
+  await page.unroute('**/api/campaigns/workspace-fixture/quote');
+  await page.route('**/api/campaigns/workspace-fixture/quote**', route => {
+    const original = { title: 'Vivobook 15 Laptop', amountCents: 50000, merchantDomain: 'original.example', variant: [] };
+    return route.fulfill({ json: { id: '10000000-0000-4000-8000-000000000023', expiresAt: '2026-12-31T00:00:00Z',
+      original, current: { ...original, title: 'Alternate listing', merchantDomain: 'new.example' },
+      reviewKind: 'replacement', reviewState: route.request().method() === 'GET' ? 'approved' : 'pending' } });
+  });
+  await page.getByText('Review a replacement', { exact: true }).click();
+  await page.getByLabel('Catalog product ID').fill('alternate-id');
+  await page.getByRole('button', { name: 'Submit offer for staff review' }).click();
+  const consent = page.getByRole('checkbox', { name: /approve a separate/i });
+  await expect(page.getByText(/Two staff members need to review/)).toBeVisible();
+  await expect(consent).toBeDisabled();
+  await page.getByRole('button', { name: 'Check staff decision' }).click();
+  await expect(consent).toBeEnabled();
+  await consent.focus();
+  await page.keyboard.press('Space');
+  await expect(consent).toBeChecked();
+
   await page.goto('/c/fixture-campaign/status');
   await expect(page.getByText('Under review', { exact: true })).toBeVisible();
   await expect(page.getByText(/No identity or need-verification provider/)).toBeVisible();

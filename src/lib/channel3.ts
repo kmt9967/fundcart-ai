@@ -2,7 +2,7 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { env } from './env';
 import { db } from './db';
-import { campaignTerms, completeVariant, type VariantSelection } from './commerce-quote';
+import { campaignTerms, catalogIdentity, completeVariant, type VariantSelection } from './commerce-quote';
 import { toCents } from './money';
 
 export type Product = {
@@ -167,7 +167,7 @@ export async function saveSnapshot(p: Product): Promise<string> {
     price_cents: p.priceCents, currency: p.currency, availability: p.availability,
     merchant_domain: p.merchantDomain, offer_url: p.offerUrl, image_url: p.imageUrl,
     key_features: p.keyFeatures, rating: p.rating, rating_count: p.ratingCount,
-    raw: { description: p.description, imageAlt: p.imageAlt, compareAtCents: p.compareAtCents, campaignTerms: campaignTerms(p) },
+    raw: { description: p.description, imageAlt: p.imageAlt, compareAtCents: p.compareAtCents, campaignTerms: campaignTerms(p), catalogIdentity: catalogIdentity(p) },
     fetched_at: p.fetchedAt,
   }).select('id').single();
   if (ins.error) throw new Error(`saveSnapshot: ${ins.error.message}`);

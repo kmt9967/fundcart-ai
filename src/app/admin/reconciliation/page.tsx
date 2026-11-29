@@ -4,6 +4,7 @@ import { db } from '@/lib/db';
 import { currentModerator, staffAccount } from '@/lib/moderators';
 import { StaffVerification } from '../moderation/StaffVerification';
 import { ReviewAction } from './ReviewAction';
+import type { QuoteSummary } from '@/lib/commerce-quote';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { robots: { index: false, follow: false } };
@@ -21,7 +22,7 @@ const ALERT_LABELS: Record<string, string> = {
 async function reconciliationData(order?: string) {
   const client = db();
   const heldQuery = client.from('contribution_reservations').select('payment_order_id,state,amount_cents,expires_at').eq('state', 'held');
-  const [recent, held, disputed, alerts] = await Promise.all([
+  const [recent, held, disputed, alerts, offerReviews, missingOrders] = await Promise.all([
     order ? client.from('payment_orders').select(ORDER_COLUMNS).eq('id', order)
       : client.from('payment_orders').select(ORDER_COLUMNS).order('updated_at', { ascending: false }).limit(25),
     order ? heldQuery.eq('payment_order_id', order) : heldQuery.order('expires_at').limit(25),
@@ -29,6 +30,12 @@ async function reconciliationData(order?: string) {
     order ? { data: [], error: null } : client.from('financial_alerts')
       .select('id,kind,severity,occurrence_count,delivered_at,acknowledged_at,attempt_count,created_at')
       .order('acknowledged_at', { nullsFirst: true }).order('created_at', { ascending: false }).limit(10),
+    order ? { data: [], error: null } : client.from('campaign_purchase_quotes')
+      .select('id,owner_id,expires_at,original_terms,current_terms,campaigns(slug,title,need_category),campaign_offer_decisions(staff_id,decision)')
+      .eq('review_kind', 'replacement').gt('expires_at', new Date().toISOString()).order('expires_at').limit(25),
+    order ? { data: [], error: null } : client.from('campaign_order_creations')
+      .select('quote_id,started_at,failed_at,campaign_quote_acceptances(campaign_purchase_quotes(owner_id)),campaign_order_recovery_reviews(id,paypal_order_id,requested_by,decision,expires_at)')
+      .is('paypal_order_id', null).order('started_at').limit(25),
   ]);
   const heldIds = (held.data ?? []).map(row => row.payment_order_id);
   const heldOrders = !order && heldIds.length
@@ -45,8 +52,8 @@ async function reconciliationData(order?: string) {
       .order('created_at', { ascending: false }).limit(30) : { data: [], error: null },
   ]) : [{ data: [], error: null }, { data: [], error: null }, { data: [], error: null }];
   const now = Date.now();
-  const failed = [recent, held, disputed, heldOrders, attempts, reviews, audit, alerts].some(result => !!result.error);
-  return { orders, held, attempts, reviews, audit, alerts, now, failed };
+  const failed = [recent, held, disputed, heldOrders, attempts, reviews, audit, alerts, offerReviews, missingOrders].some(result => !!result.error);
+  return { orders, held, attempts, reviews, audit, alerts, offerReviews, missingOrders, now, failed };
 }
 
 export default async function Reconciliation({ searchParams }: { searchParams: Promise<{ order?: string }> }) {
@@ -55,13 +62,67 @@ export default async function Reconciliation({ searchParams }: { searchParams: P
   if (!staff) notFound();
   const { order } = await searchParams;
   if (order && !/^[0-9a-f-]{36}$/i.test(order)) notFound();
-  const { orders, held, attempts, reviews, audit, alerts, now, failed } = await reconciliationData(order);
+  const { orders, held, attempts, reviews, audit, alerts, offerReviews, missingOrders, now, failed } = await reconciliationData(order);
   return <section className="mx-auto max-w-5xl space-y-5 px-4 py-8">
     <Link className="text-sm font-bold text-brand" href="/admin/moderation">Moderation</Link>
     <h1 className="h-page">Payment reconciliation</h1>
     <p className="text-mute">Two verified staff accounts can advance a PayPal Sandbox status check. The check reads the original order from PayPal.</p>
     {order && <Link href="/admin/reconciliation" className="btn btn-ghost">Back to orders</Link>}
     {failed ? <p role="alert" className="text-bad">Payment review is temporarily unavailable.</p> : <>
+      {!!missingOrders.data?.length && <section className="card space-y-4 p-4">
+        <h2 className="font-bold">Campaign orders awaiting PayPal identification</h2>
+        <p className="text-sm text-mute">Find the original order in the merchant’s PayPal Sandbox records. FundCart checks the reference, campaign, amount, and merchant before two staff members can link it.</p>
+        {missingOrders.data.map(attempt => {
+          const reviews = attempt.campaign_order_recovery_reviews ?? [];
+          const pending = reviews.find(review => !review.decision && Date.parse(review.expires_at) > now);
+          const links = attempt.campaign_quote_acceptances;
+          const linkedQuote = (Array.isArray(links) ? links[0] : links)?.campaign_purchase_quotes;
+          const quote = Array.isArray(linkedQuote) ? linkedQuote[0] : linkedQuote;
+          const ready = (attempt.failed_at || Date.parse(attempt.started_at) <= now - 60_000) && quote?.owner_id !== staff.profileId;
+          return <article key={attempt.quote_id} className="space-y-2 border-t border-line pt-3 text-sm">
+            <h3 className="font-semibold">Quote <bdi>{attempt.quote_id}</bdi></h3>
+            <p>Request started <time dateTime={attempt.started_at}>{attempt.started_at}</time></p>
+            {pending && <p>Candidate <bdi>{pending.paypal_order_id}</bdi> · Awaiting a second staff decision</p>}
+            {ready && !pending && <ReviewAction label="Request order recovery" input={{ action: 'recover_order', quoteId: attempt.quote_id, decision: 'request' }} />}
+            {ready && pending && pending.requested_by !== staff.profileId && <div className="flex flex-wrap gap-2">
+              <ReviewAction label="Link verified order" input={{ action: 'recover_order', quoteId: attempt.quote_id, reviewId: pending.id, decision: 'approve' }} />
+              <ReviewAction label="Reject candidate" input={{ action: 'recover_order', quoteId: attempt.quote_id, reviewId: pending.id, decision: 'reject' }} />
+            </div>}
+          </article>;
+        })}
+      </section>}
+      {!!offerReviews.data?.length && <section className="card space-y-4 p-4">
+        <h2 className="font-bold">Replacement offers</h2>
+        {offerReviews.data.map(review => {
+          const decisions = review.campaign_offer_decisions ?? [];
+          const recommended = decisions.find(item => item.decision === 'recommend');
+          const approved = decisions.some(item => item.decision === 'approve');
+          const closed = decisions.some(item => item.decision === 'reject' || item.decision === 'revoke');
+          const canDecide = review.owner_id !== staff.profileId && !closed;
+          const campaign = Array.isArray(review.campaigns) ? review.campaigns[0] : review.campaigns;
+          return <article className="space-y-2 border-t border-line pt-3 text-sm" key={review.id}>
+            <h3 className="font-bold">{closed ? 'Closed' : approved ? 'Approved' : recommended ? 'Awaiting second staff decision' : 'Awaiting staff review'}</h3>
+            {campaign && <p><Link className="text-brand underline" href={`/admin/moderation/${campaign.slug}`}>{campaign.title}</Link> · {campaign.need_category}</p>}
+            <p>Review expires <time dateTime={review.expires_at}>{review.expires_at}</time>. Confirm suitability for the campaign before recommending or approving.</p>
+            <div className="grid gap-3 sm:grid-cols-2">
+              {([['Original', review.original_terms], ['Replacement', review.current_terms]] as [string, QuoteSummary][]).map(([label, terms]) =>
+                <div key={label} className="min-w-0 wrap-anywhere">
+                  <h4 className="font-semibold">{label}</h4>
+                  <p dir="auto">{terms.title} · <bdi>{terms.externalId}</bdi></p>
+                  <p>USD {(terms.amountCents / 100).toFixed(2)} · <bdi>{terms.merchantDomain}</bdi> · {terms.availability}</p>
+                  {terms.variant.map(option => <p key={option.name} dir="auto">{option.name} · {option.label}</p>)}
+                  {Object.entries(terms.specs ?? {}).map(([name, values]) => <p key={name} dir="auto">{name.replaceAll('_', ' ')} · {values.join(', ')}</p>)}
+                </div>)}
+            </div>
+            {canDecide && <div className="flex flex-wrap gap-2">
+              {!recommended && <ReviewAction label="Recommend replacement" input={{ action: 'offer', quoteId: review.id, decision: 'recommend' }} />}
+              {!approved && recommended && recommended.staff_id !== staff.profileId &&
+                <ReviewAction label="Approve replacement" input={{ action: 'offer', quoteId: review.id, decision: 'approve' }} />}
+              <ReviewAction label={approved ? 'Revoke approval' : 'Reject replacement'} input={{ action: 'offer', quoteId: review.id, decision: approved ? 'revoke' : 'reject' }} />
+            </div>}
+          </article>;
+        })}
+      </section>}
       {!!alerts.data?.length && <section className="card space-y-3 p-4">
         <h2 className="font-bold">Financial alerts</h2>
         {alerts.data.map(alert => <div key={alert.id} className="space-y-1 border-t border-line pt-2 text-sm">

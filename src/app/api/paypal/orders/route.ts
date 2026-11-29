@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { env } from '@/lib/env';
 import { currentUserId, ensureUser } from '@/lib/identity';
-import { createOrder, PayPalError } from '@/lib/paypal';
+import { createOrder, getOrder, PayPalError } from '@/lib/paypal';
 import { logPaymentEvent } from '@/lib/payments';
 import { getCampaignBySlug } from '@/lib/campaigns';
 import { validateContribution } from '@/lib/money';
@@ -15,6 +15,7 @@ import { recordSecurityEvent } from '@/lib/security-events';
 import { getLocale } from '@/i18n/server';
 import { t } from '@/i18n';
 import { receiptProvider, saveReceiptRequest, validEmail } from '@/lib/receipts';
+import { matchesCampaignOrder } from '@/lib/campaign-order-evidence';
 
 export const runtime = 'nodejs';
 
@@ -151,31 +152,32 @@ export async function POST(req: Request) {
     if (!current || !sameCampaignOffer(approved, current)) {
       return Response.json({ error: 'The seller, price, or variant changed or cannot be verified. Refresh the quote.', code: 'offer_changed' }, { status: 409 });
     }
-    const accepted = await db().rpc('accept_campaign_quote', { p_quote: quote.data.id, p_owner: userId });
-    if (accepted.error) return Response.json({ error: 'Quote approval is temporarily unavailable.' }, { status: 503 });
-    if (!accepted.data) return Response.json({ error: 'This campaign already has an approval or the quote is no longer eligible.' }, { status: 409 });
-    const campaignOrderId = quote.data.id;
-    const order = await createOrder({
-      referenceId: campaignOrderId, customId: campaign.id,
-      description: `Sandbox purchase: ${product?.title ?? campaign.title}`.slice(0, 127),
-      itemName: approved.title.slice(0, 120), amountCents: amount,
-      payeeEmail: env.storePayeeEmail || undefined, brandName: 'FundCart Demo Store (Sandbox)',
-    });
-    const ins = await db().from('payment_orders').upsert({
-      id: campaignOrderId, kind: 'purchase', campaign_id: campaign.id, user_id: userId, paypal_order_id: order.id,
-      amount_cents: amount, currency: 'USD', payee_email: env.storePayeeEmail || null, status: order.status,
-    }, { onConflict: 'id', ignoreDuplicates: true });
-    if (ins.error) throw new Error(ins.error.message);
-    const stored = await db().from('payment_orders').select('paypal_order_id').eq('id', campaignOrderId).maybeSingle();
-    if (stored.error || stored.data?.paypal_order_id !== order.id) throw new Error('The provider order does not match the approved quote.');
-    const approval = await db().from('purchase_approvals').upsert({
-      payment_order_id: campaignOrderId, campaign_quote_id: quote.data.id,
-      campaign_id: campaign.id, user_id: userId, product_snapshot_id: campaign.product_snapshot_id, amount_cents: amount,
-      approved_text: 'I approve a separate PayPal Sandbox checkout for this item. No real product will be purchased.',
-    }, { onConflict: 'campaign_quote_id', ignoreDuplicates: true });
-    if (approval.error) throw new Error('Purchase approval could not be recorded.');
-    await logPaymentEvent({ paymentOrderId: campaignOrderId, paypalOrderId: order.id, source: 'api', eventType: 'purchase.approved_by_user', status: order.status, summary: { amountCents: amount, campaignId: campaign.id } });
-    return Response.json({ orderId: order.id });
+    const quoteId = quote.data.id;
+    const payee = env.storePayeeEmail.trim().toLowerCase();
+    if (!validEmail(payee)) return Response.json({ error: 'The Sandbox purchase merchant is unavailable.' }, { status: 503 });
+    const started = await db().rpc('start_campaign_order', { p_quote: quoteId, p_owner: userId, p_payee: payee });
+    if (started.error) return Response.json({ error: 'Quote approval is temporarily unavailable.' }, { status: 503 });
+    if (started.data === 'closed') return Response.json({ error: 'The quote is no longer eligible or already has an approval.' }, { status: 409 });
+    const reviewRequired = () => Response.json({ code: 'order_review_required',
+      error: 'The original PayPal Sandbox order is awaiting staff verification.' }, { status: 409 });
+    if (started.data === 'review') return reviewRequired();
+    if (started.data !== 'started') return Response.json({ orderId: started.data });
+    try {
+      const order = await createOrder({
+        referenceId: quoteId, customId: campaign.id, description: `Sandbox purchase: ${approved.title}`,
+        itemName: approved.title, amountCents: amount, payeeEmail: payee, brandName: 'FundCart Demo Store (Sandbox)',
+      });
+      const evidence = { id: order.id, quoteId, campaignId: campaign.id, amountCents: amount, payee };
+      if (!matchesCampaignOrder(order, evidence) && !matchesCampaignOrder(await getOrder(order.id), evidence)) {
+        throw new Error('PayPal order evidence could not be matched.');
+      }
+      const linked = await db().rpc('link_campaign_order', { p_quote: quoteId, p_paypal: order.id });
+      if (linked.error || !linked.data) throw new Error('Verified PayPal order could not be recorded.');
+      return Response.json({ orderId: order.id });
+    } catch {
+      await db().rpc('mark_campaign_order_uncertain', { p_quote: quoteId }).then(() => null, () => null);
+      return reviewRequired();
+    }
   } catch (e) {
     const err = e as PayPalError;
     await logPaymentEvent({ paymentOrderId: null, source: 'api', eventType: 'order.create_failed', status: 'ERROR', summary: { issue: err.issue, debugId: err.debugId } }).catch(() => {});

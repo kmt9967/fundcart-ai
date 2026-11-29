@@ -232,3 +232,49 @@ it('binds campaign quote acceptance to the funded owner, current snapshot, and e
   expect(await accept(await insert(false), user_id)).toEqual({ accepted: false });
   expect((await run("select has_table_privilege('service_role','public.campaign_quote_acceptances','UPDATE') as allowed"))[0]).toEqual({ allowed: false });
 });
+
+it('requires two staff decisions for a replacement and prevents a second campaign create after a crash', async () => {
+  const [order] = await fixture(1, 500);
+  const { campaign_id: campaign, user_id: owner } = (await run('select campaign_id,user_id from payment_orders where id=$1', [order]))[0];
+  const staff = [randomUUID(), randomUUID()];
+  await run(`insert into profiles(id,auth_user_id,role) values ($1,gen_random_uuid(),'moderator'),($2,gen_random_uuid(),'admin')`, staff);
+  const snapshot = randomUUID();
+  const quote = randomUUID();
+  const rejected = randomUUID();
+  await run("insert into product_snapshots(id,external_id,title) values($1,'fixture-product','Fixture')", [snapshot]);
+  await run('update campaigns set product_snapshot_id=$1 where id=$2', [snapshot, campaign]);
+  await reserve(order);
+  await reconcile(order, randomUUID(), 'COMPLETED');
+  for (const id of [quote, rejected]) {
+    await run(`insert into campaign_purchase_quotes(id,campaign_id,owner_id,original_snapshot_id,original_terms,current_terms,review_kind)
+      values($1,$2,$3,$4,'{}','{"amountCents":500}','replacement')`, [id, campaign, owner, snapshot]);
+  }
+  const decide = async (id: string, actor: string, choice: string) =>
+    (await run('select decide_campaign_offer($1,$2,$3) as accepted', [id, actor, choice]))[0].accepted;
+  const start = async (id = quote) =>
+    (await run('select start_campaign_order($1,$2,$3) as state', [id, owner, 'merchant@example.invalid']))[0].state;
+  expect(await start()).toBe('closed');
+  expect(await decide(rejected, staff[1], 'reject')).toBe(true);
+  expect(await decide(rejected, staff[0], 'recommend')).toBe(false);
+  expect(await decide(quote, staff[0], 'recommend')).toBe(true);
+  expect(await decide(quote, staff[0], 'approve')).toBe(false);
+  expect(await decide(quote, staff[1], 'approve')).toBe(true);
+  expect((await Promise.all(Array.from({ length: 6 }, () => start()))).sort())
+    .toEqual(['review','review','review','review','review','started']);
+  expect(await start()).toBe('review');
+  expect(await run('select id from payment_orders where id=$1', [quote])).toHaveLength(0);
+  await run("update campaign_order_creations set started_at=now()-interval '2 minutes' where quote_id=$1", [quote]);
+  const paypal = 'RECOVERYORDER123';
+  const review = async (actor: string, candidate: string, reviewId: string | null, choice: string) =>
+    (await run('select review_campaign_order_link($1,$2,$3,$4,$5) as accepted', [quote, actor, candidate, reviewId, choice]))[0].accepted;
+  expect(await review(staff[0], paypal, null, 'request')).toBe(true);
+  const [{ id }] = await run('select id from campaign_order_recovery_reviews where quote_id=$1', [quote]);
+  expect(await review(staff[0], paypal, id, 'approve')).toBe(false);
+  expect(await review(staff[1], 'DIFFERENTORDER123', id, 'approve')).toBe(false);
+  expect(await review(staff[1], paypal, id, 'approve')).toBe(true);
+  expect(await review(staff[1], paypal, id, 'approve')).toBe(false);
+  expect(await start()).toBe(paypal);
+  expect(await run('select amount_cents::int, status from payment_orders where id=$1', [quote])).toEqual([{ amount_cents: 500, status: 'CREATED' }]);
+  expect(await decide(quote, staff[1], 'revoke')).toBe(true);
+  expect(await run('select claim_payment_capture($1) as state', [quote])).toEqual([{ state: 'closed' }]);
+});
