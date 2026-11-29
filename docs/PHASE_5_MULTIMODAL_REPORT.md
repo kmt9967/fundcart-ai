@@ -11,3 +11,5 @@ Migration 009 adds owner-scoped settings for opt-in status, currency, budget, br
 ## Photo follow-up
 
 The workspace can request another suggestion from the same resized photo with a short visible-detail prompt. The photo remains in page memory until cleared, replaced or the page is closed. Each request requires explicit user interaction. Private or blocked focus text is rejected. The result remains an editable catalog-search suggestion. Staging Gemini and physical microphone acceptance remain open.
+
+Google's published Gemini API terms distinguish paid and unpaid data handling. Unpaid requests can be used for product improvement and human review. The paid terms exclude that use for image requests and allow limited safety and legal logging. FundCart's configured account, billing classification, and provider-side retention remain unverified. [Gemini API terms](https://ai.google.dev/gemini-api/terms)
